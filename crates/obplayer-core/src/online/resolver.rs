@@ -7,6 +7,7 @@ use crate::online::ytmusic::YtMusicClient;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,7 +24,7 @@ pub struct ResolvedPlayback {
 /// 4. Monochrome / HiFi API (lossless FLAC)
 /// 5. YouTube Music InnerTube API (+ optional yt-dlp fallback)
 pub fn resolve_track_for_playback(
-    db: &LibraryDb,
+    db: &Mutex<LibraryDb>,
     cache: &DiskAudioCache,
     hifi: &HifiClient,
     ytm: &YtMusicClient,
@@ -38,10 +39,33 @@ pub fn resolve_track_for_playback(
         });
     }
 
-    // 1b. Local library match by ISRC or Title + Artist
-    if let Ok(Some(local_path)) =
-        db.find_local_match(track.isrc.as_deref(), &track.title, &track.artist)
-    {
+    let cache_key = track
+        .isrc
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or(track.yt_video_id.as_deref())
+        .unwrap_or(&track.path);
+
+    // 1b..3: Gather DB state in one brief lock before any network or disk IO
+    let (local_match, cached_path, settings, instances, ov) = {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        let lm = guard
+            .find_local_match(track.isrc.as_deref(), &track.title, &track.artist)
+            .ok()
+            .flatten();
+        let cp = guard.get_cached_path(cache_key).ok().flatten();
+        let st = guard.load_online_settings()?;
+        let inst: Vec<String> = guard
+            .list_hifi_instances()?
+            .into_iter()
+            .filter(|i| i.enabled)
+            .map(|i| i.url)
+            .collect();
+        let ov = guard.get_override(&track.path).ok().flatten();
+        (lm, cp, st, inst, ov)
+    };
+
+    if let Some(local_path) = local_match {
         if Path::new(&local_path).is_file() {
             return Ok(ResolvedPlayback {
                 local_path,
@@ -51,16 +75,8 @@ pub fn resolve_track_for_playback(
         }
     }
 
-    let settings = db.load_online_settings()?;
-    let cache_key = track
-        .isrc
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .or(track.yt_video_id.as_deref())
-        .unwrap_or(&track.path);
-
     // 2. Check Smart Disk Cache first (works offline too!)
-    if let Ok(Some(cached)) = db.get_cached_path(cache_key) {
+    if let Some(cached) = cached_path {
         return Ok(ResolvedPlayback {
             local_path: cached,
             provider: "cache".into(),
@@ -74,15 +90,8 @@ pub fn resolve_track_for_playback(
         ));
     }
 
-    let instances: Vec<String> = db
-        .list_hifi_instances()?
-        .into_iter()
-        .filter(|i| i.enabled)
-        .map(|i| i.url)
-        .collect();
-
     // 3. Check user "Fix Audio Match" override
-    if let Ok(Some(ov)) = db.get_override(&track.path) {
+    if let Some(ov) = ov {
         if ov.provider == "hifi" {
             if let Ok((url, ext)) =
                 hifi.resolve_stream_url(&instances, &ov.stream_id, settings.stream_quality)

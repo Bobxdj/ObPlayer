@@ -9,6 +9,7 @@ use lofty::tag::Tag;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
@@ -23,9 +24,12 @@ pub struct ScanReport {
     pub errors: usize,
 }
 
-pub fn scan_folder(db: &LibraryDb, folder: &Path) -> Result<ScanReport> {
+pub fn scan_folder(db: &Mutex<LibraryDb>, folder: &Path) -> Result<ScanReport> {
     let folder_str = folder.to_string_lossy().to_string();
-    db.add_folder(&folder_str)?;
+    {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        guard.add_folder(&folder_str)?;
+    }
 
     let mut report = ScanReport {
         folder: folder_str.clone(),
@@ -57,8 +61,12 @@ pub fn scan_folder(db: &LibraryDb, folder: &Path) -> Result<ScanReport> {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        if let Ok(Some(prev_mtime)) = db.get_file_mtime(&path_str) {
-            if prev_mtime == mtime && mtime != 0 {
+        let prev_mtime = {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get_file_mtime(&path_str).ok().flatten()
+        };
+        if let Some(prev) = prev_mtime {
+            if prev == mtime && mtime != 0 {
                 report.skipped_unchanged += 1;
                 continue;
             }
@@ -66,7 +74,11 @@ pub fn scan_folder(db: &LibraryDb, folder: &Path) -> Result<ScanReport> {
 
         match extract_track_metadata(path, &ext) {
             Ok(dto) => {
-                if db.upsert_track(&dto, mtime).is_ok() {
+                let upsert_ok = {
+                    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.upsert_track(&dto, mtime).is_ok()
+                };
+                if upsert_ok {
                     report.updated_tracks += 1;
                 } else {
                     report.errors += 1;
@@ -78,7 +90,10 @@ pub fn scan_folder(db: &LibraryDb, folder: &Path) -> Result<ScanReport> {
         }
     }
 
-    db.mark_folder_scanned(&folder_str)?;
+    {
+        let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+        guard.mark_folder_scanned(&folder_str)?;
+    }
     Ok(report)
 }
 

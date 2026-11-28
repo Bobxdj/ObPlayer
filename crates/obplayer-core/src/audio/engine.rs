@@ -151,6 +151,16 @@ impl AudioEngineHandle {
             .clone()
     }
 
+    pub fn get_state_summary(&self) -> PlaybackStateDto {
+        let mut st = self
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        st.queue.clear();
+        st
+    }
+
     pub fn poll_telemetry(&self, out: &mut [f32; TELEMETRY_LEN]) {
         self.telemetry.write_into(out);
     }
@@ -333,12 +343,14 @@ impl AudioHost {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     if let Some(q) = queue {
                         st.queue = q;
+                        st.queue_version = st.queue_version.wrapping_add(1);
                     }
                     if let Some(idx) = queue_index {
                         st.queue_index = Some(idx);
                     } else if st.queue.is_empty() {
                         st.queue = vec![track.clone()];
                         st.queue_index = Some(0);
+                        st.queue_version = st.queue_version.wrapping_add(1);
                     }
                     st.status_message = None;
                 }
@@ -350,17 +362,20 @@ impl AudioHost {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.queue = queue;
                 st.queue_index = queue_index;
+                st.queue_version = st.queue_version.wrapping_add(1);
                 self.next_decoder = None;
             }
             HostCommand::EnqueueNext(track) => {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let insert_at = st.queue_index.map(|i| (i + 1).min(st.queue.len())).unwrap_or(0);
                 st.queue.insert(insert_at, track);
+                st.queue_version = st.queue_version.wrapping_add(1);
                 self.next_decoder = None;
             }
             HostCommand::EnqueueEnd(track) => {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 st.queue.push(track);
+                st.queue_version = st.queue_version.wrapping_add(1);
                 self.next_decoder = None;
             }
             HostCommand::Play => {
@@ -506,6 +521,7 @@ impl AudioHost {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.queue = queue;
                     st.queue_index = queue_index;
+                    st.queue_version = st.queue_version.wrapping_add(1);
                     st.volume = volume.clamp(0.0, 1.0);
                     st.position_secs = position_secs;
                     st.current_track = track.clone();

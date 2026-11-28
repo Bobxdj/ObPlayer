@@ -753,6 +753,7 @@ class PlaybackStateDto {
   final TrackDto? currentTrack;
   final List<TrackDto> queue;
   final int? queueIndex;
+  final int queueVersion;
   final String outputMode;
   final String? selectedDevice;
   final String replayGainMode;
@@ -777,6 +778,7 @@ class PlaybackStateDto {
     this.currentTrack,
     this.queue = const [],
     this.queueIndex,
+    this.queueVersion = 0,
     this.outputMode = 'shared',
     this.selectedDevice,
     this.replayGainMode = 'track',
@@ -807,6 +809,7 @@ class PlaybackStateDto {
                 .toList() ??
             const [],
         queueIndex: (j['queue_index'] as num?)?.toInt(),
+        queueVersion: (j['queue_version'] as num?)?.toInt() ?? 0,
         outputMode: j['output_mode'] as String? ?? 'shared',
         selectedDevice: j['selected_device'] as String?,
         replayGainMode: j['replay_gain_mode'] as String? ?? 'track',
@@ -825,6 +828,32 @@ class PlaybackStateDto {
         channels: (j['channels'] as num?)?.toInt() ?? 0,
         playbackSpeed: (j['playback_speed'] as num?)?.toDouble() ?? 1.0,
         statusMessage: j['status_message'] as String?,
+      );
+
+  PlaybackStateDto copyWithQueue(List<TrackDto> nextQueue) => PlaybackStateDto(
+        isPlaying: isPlaying,
+        positionSecs: positionSecs,
+        durationSecs: durationSecs,
+        volume: volume,
+        muted: muted,
+        currentTrack: currentTrack,
+        queue: nextQueue,
+        queueIndex: queueIndex,
+        queueVersion: queueVersion,
+        outputMode: outputMode,
+        selectedDevice: selectedDevice,
+        replayGainMode: replayGainMode,
+        replayGainPreampDb: replayGainPreampDb,
+        crossfadeSecs: crossfadeSecs,
+        smartCrossfade: smartCrossfade,
+        eq: eq,
+        sleepTimerActive: sleepTimerActive,
+        sleepTimerRemainingSecs: sleepTimerRemainingSecs,
+        sleepTimerEndOfTrack: sleepTimerEndOfTrack,
+        sampleRate: sampleRate,
+        channels: channels,
+        playbackSpeed: playbackSpeed,
+        statusMessage: statusMessage,
       );
 }
 
@@ -1045,6 +1074,7 @@ class ObPlayerBridge {
   late final _FreeStringDart _freeString;
   late final _PollTelemetryDart _pollTelemetry;
   late final _GetStrDart _getStateJson;
+  late final _GetStrDart _getStateSummaryJson;
   late final _GetStrDart _listDevicesJson;
   late final _GetStrDart _listFoldersJson;
   late final _TrackCountDart _trackCount;
@@ -1092,6 +1122,8 @@ class ObPlayerBridge {
   _FfiWorker? _thumbWorker;
   final Map<String, Uint8List?> _thumbCache = {};
   final List<String> _bigThumbKeys = [];
+  int _cachedQueueVersion = -1;
+  List<TrackDto> _cachedQueue = const [];
 
   ObPlayerBridge._(this._lib, this._handle)
       : _telemetryScratch = calloc<Float>(kTelemetryLen) {
@@ -1099,6 +1131,7 @@ class ObPlayerBridge {
     _freeString = _lib.lookupFunction<_FreeStringNative, _FreeStringDart>('obplayer_free_string');
     _pollTelemetry = _lib.lookupFunction<_PollTelemetryNative, _PollTelemetryDart>('obplayer_poll_telemetry');
     _getStateJson = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_state_json');
+    _getStateSummaryJson = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_state_summary_json');
     _listDevicesJson = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_list_devices_json');
     _listFoldersJson = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_list_folders_json');
     _trackCount = _lib.lookupFunction<_TrackCountNative, _TrackCountDart>('obplayer_track_count');
@@ -1176,9 +1209,21 @@ class ObPlayerBridge {
     }
   }
 
-  PlaybackStateDto getState() {
-    final jsonStr = _takeString(_getStateJson(_handle), fallback: '{}');
+  PlaybackStateDto getStateSummary() {
+    final jsonStr = _takeString(_getStateSummaryJson(_handle), fallback: '{}');
     return PlaybackStateDto.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+  }
+
+  PlaybackStateDto getState() {
+    final summary = getStateSummary();
+    if (_cachedQueueVersion >= 0 && summary.queueVersion == _cachedQueueVersion) {
+      return summary.copyWithQueue(_cachedQueue);
+    }
+    final jsonStr = _takeString(_getStateJson(_handle), fallback: '{}');
+    final full = PlaybackStateDto.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+    _cachedQueueVersion = full.queueVersion;
+    _cachedQueue = full.queue;
+    return full;
   }
 
   List<AudioDeviceInfo> listDevices() {

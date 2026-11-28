@@ -6,11 +6,13 @@ import '../widgets/liquid_glass_surface.dart';
 class PlaylistsScreen extends StatefulWidget {
   final ObPlayerBridge bridge;
   final ObTokens tokens;
+  final VoidCallback? onPlaylistsChanged;
 
   const PlaylistsScreen({
     super.key,
     required this.bridge,
     required this.tokens,
+    this.onPlaylistsChanged,
   });
 
   @override
@@ -137,6 +139,7 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
 
     if (saved == true) {
       _reload();
+      widget.onPlaylistsChanged?.call();
     }
   }
 

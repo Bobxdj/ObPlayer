@@ -107,6 +107,8 @@ pub struct PlaybackStateDto {
     pub current_track: Option<QueuedTrack>,
     pub queue: Vec<QueuedTrack>,
     pub queue_index: Option<usize>,
+    #[serde(default)]
+    pub queue_version: u64,
     pub output_mode: OutputMode,
     pub selected_device: Option<String>,
     pub replay_gain_mode: ReplayGainMode,

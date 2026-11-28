@@ -103,10 +103,19 @@ pub fn check_all_apis(hifi_urls: &[String]) -> Vec<ApiHealthItem> {
         ),
     ]);
 
-    targets
-        .into_iter()
-        .map(|(name, url)| probe_one(&client, &name, &url))
-        .collect()
+    std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|(name, url)| {
+                let c = &client;
+                s.spawn(move || probe_one(c, &name, &url))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
 }
 
 fn probe_one(client: &Client, name: &str, url: &str) -> ApiHealthItem {

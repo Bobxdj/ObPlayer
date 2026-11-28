@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../ffi/obplayer_ffi.dart';
@@ -7,12 +8,14 @@ class LibraryScreen extends StatefulWidget {
   final ObPlayerBridge bridge;
   final PlaybackStateDto state;
   final ObTokens tokens;
+  final VoidCallback? onPlaylistsChanged;
 
   const LibraryScreen({
     super.key,
     required this.bridge,
     required this.state,
     required this.tokens,
+    this.onPlaylistsChanged,
   });
 
   @override
@@ -21,16 +24,27 @@ class LibraryScreen extends StatefulWidget {
 
 class _LibraryScreenState extends State<LibraryScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
+  Timer? _searchDebounce;
+  int _refreshSeq = 0;
   List<TrackDto> _tracks = [];
   int _totalCount = 0;
   bool _busy = false;
   String? _status;
   OnlineSettingsDto _onlineSettings = const OnlineSettingsDto();
   final Map<String, Uint8List?> _thumbCache = {};
+  final Map<String, ValueNotifier<Uint8List?>> _thumbNotifiers = {};
   final Set<String> _pendingThumbs = {};
+
+  ValueNotifier<Uint8List?> _thumbNotifierFor(String key) {
+    return _thumbNotifiers.putIfAbsent(
+      key,
+      () => ValueNotifier<Uint8List?>(_thumbCache[key]),
+    );
+  }
 
   void _requestThumb(TrackDto track) {
     final key = track.path;
+    final notifier = _thumbNotifierFor(key);
     if (_thumbCache.containsKey(key) || _pendingThumbs.contains(key)) return;
     _pendingThumbs.add(key);
     widget.bridge.loadThumbnail(key, maxDim: 96).then((bytes) {
@@ -39,7 +53,8 @@ class _LibraryScreenState extends State<LibraryScreen> {
       if (_thumbCache.length > 300) {
         _thumbCache.remove(_thumbCache.keys.first);
       }
-      setState(() => _thumbCache[key] = bytes);
+      _thumbCache[key] = bytes;
+      notifier.value = bytes;
     });
   }
 
@@ -51,25 +66,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
+    for (final n in _thumbNotifiers.values) {
+      n.dispose();
+    }
+    _thumbNotifiers.clear();
     _searchCtrl.dispose();
     super.dispose();
   }
 
+  void _debouncedRefresh() {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) {
+        _refresh();
+      }
+    });
+  }
+
   Future<void> _refresh() async {
+    final seq = ++_refreshSeq;
     final tracks = await widget.bridge.queryTracks(
       search: _searchCtrl.text,
       limit: 500,
       offset: 0,
     );
+    if (!mounted || seq != _refreshSeq) return;
     final count = widget.bridge.trackCount();
     final online = widget.bridge.getOnlineSettings();
-    if (mounted) {
-      setState(() {
-        _tracks = tracks;
-        _totalCount = count;
-        _onlineSettings = online;
-      });
-    }
+    setState(() {
+      _tracks = tracks;
+      _totalCount = count;
+      _onlineSettings = online;
+    });
   }
 
   Future<void> _openAddLibraryModal() async {
@@ -140,6 +169,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         await widget.bridge.spotifyConnect(cid);
                         final sync = await widget.bridge.spotifySync();
                         await _refresh();
+                        widget.onPlaylistsChanged?.call();
                         if (mounted) {
                           setState(() {
                             _busy = false;
@@ -177,6 +207,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         });
                         final res = await widget.bridge.spotifyImportUrl(url);
                         await _refresh();
+                        widget.onPlaylistsChanged?.call();
                         if (mounted) {
                           setState(() {
                             _busy = false;
@@ -549,7 +580,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
           const SizedBox(height: 16),
           TextField(
             controller: _searchCtrl,
-            onChanged: (_) => _refresh(),
+            onChanged: (_) => _debouncedRefresh(),
             decoration: InputDecoration(
               hintText: 'Search title, artist, album, or genre...',
               prefixIcon: const Icon(Icons.search_rounded, size: 20),
@@ -627,47 +658,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                   Builder(
                                     builder: (context) {
                                       _requestThumb(t);
-                                      final bytes = _thumbCache[t.path];
-                                      return Container(
-                                        width: 40,
-                                        height: 40,
-                                        margin: const EdgeInsets.only(right: 12),
-                                        decoration: BoxDecoration(
-                                          color: tk.bgSurface,
-                                          borderRadius: BorderRadius.circular(6),
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: Stack(
-                                          fit: StackFit.expand,
-                                          children: [
-                                            if (bytes != null)
-                                              Image.memory(bytes, fit: BoxFit.cover)
-                                            else if (t.coverUrl != null && t.coverUrl!.isNotEmpty)
-                                              Image.network(
-                                                t.coverUrl!,
-                                                fit: BoxFit.cover,
-                                                errorBuilder: (_, _, _) => Icon(
+                                      return ValueListenableBuilder<Uint8List?>(
+                                        valueListenable: _thumbNotifierFor(t.path),
+                                        builder: (context, bytes, _) => Container(
+                                          width: 40,
+                                          height: 40,
+                                          margin: const EdgeInsets.only(right: 12),
+                                          decoration: BoxDecoration(
+                                            color: tk.bgSurface,
+                                            borderRadius: BorderRadius.circular(6),
+                                          ),
+                                          clipBehavior: Clip.antiAlias,
+                                          child: Stack(
+                                            fit: StackFit.expand,
+                                            children: [
+                                              if (bytes != null)
+                                                Image.memory(bytes, fit: BoxFit.cover)
+                                              else if (t.coverUrl != null && t.coverUrl!.isNotEmpty)
+                                                Image.network(
+                                                  t.coverUrl!,
+                                                  fit: BoxFit.cover,
+                                                  errorBuilder: (_, _, _) => Icon(
+                                                    Icons.music_note_rounded,
+                                                    size: 18,
+                                                    color: tk.textSecondary,
+                                                  ),
+                                                )
+                                              else
+                                                Icon(
                                                   Icons.music_note_rounded,
                                                   size: 18,
                                                   color: tk.textSecondary,
                                                 ),
-                                              )
-                                            else
-                                              Icon(
-                                                Icons.music_note_rounded,
-                                                size: 18,
-                                                color: tk.textSecondary,
-                                              ),
-                                            if (isCurrent)
-                                              Container(
-                                                color: Colors.black.withValues(alpha: 0.48),
-                                                child: Icon(
-                                                  Icons.graphic_eq_rounded,
-                                                  size: 18,
-                                                  color: tk.accent,
+                                              if (isCurrent)
+                                                Container(
+                                                  color: Colors.black.withValues(alpha: 0.48),
+                                                  child: Icon(
+                                                    Icons.graphic_eq_rounded,
+                                                    size: 18,
+                                                    color: tk.accent,
+                                                  ),
                                                 ),
-                                              ),
-                                          ],
+                                            ],
+                                          ),
                                         ),
                                       );
                                     },

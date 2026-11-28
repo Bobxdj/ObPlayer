@@ -35,7 +35,7 @@ impl ArtworkResolver {
     #[allow(clippy::too_many_arguments)]
     pub fn resolve_or_cached(
         &self,
-        db: &LibraryDb,
+        db: &Mutex<LibraryDb>,
         logger: &DebugLogger,
         track_key: &str,
         title: &str,
@@ -45,16 +45,19 @@ impl ArtworkResolver {
         fallback_cover_url: Option<&str>,
         priority: &str,
     ) -> ResolvedArtworkDto {
-        let cached = db
-            .get_cached_artwork(track_key)
-            .ok()
-            .flatten()
-            .filter(|c| {
-                let u = c.apple_animated_url.as_deref().unwrap_or("");
-                (c.apple_animated_url.is_some() || c.spotify_canvas_url.is_some())
-                    && !u.contains("486x486")
-                    && !u.contains("2160x2160")
-            });
+        let cached = {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .get_cached_artwork(track_key)
+                .ok()
+                .flatten()
+                .filter(|c| {
+                    let u = c.apple_animated_url.as_deref().unwrap_or("");
+                    (c.apple_animated_url.is_some() || c.spotify_canvas_url.is_some())
+                        && !u.contains("486x486")
+                        && !u.contains("2160x2160")
+                })
+        };
         let art = if let Some(c) = cached {
             c
         } else {
@@ -66,7 +69,8 @@ impl ArtworkResolver {
                 static_cover_url: boidu_static.or_else(|| fallback_cover_url.map(|s| s.to_string())),
             };
             if dto.apple_animated_url.is_some() || dto.spotify_canvas_url.is_some() {
-                let _ = db.put_cached_artwork(track_key, &dto);
+                let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = guard.put_cached_artwork(track_key, &dto);
             }
             dto
         };
@@ -98,7 +102,7 @@ impl ArtworkResolver {
 
     fn fetch_apple_animated(
         &self,
-        db: &LibraryDb,
+        db: &Mutex<LibraryDb>,
         logger: &DebugLogger,
         title: &str,
         artist: &str,
@@ -153,9 +157,12 @@ impl ArtworkResolver {
         (None, None)
     }
 
-    fn get_or_refresh_binimum_token(&self, db: &LibraryDb, logger: &DebugLogger) -> Option<String> {
-        if let Ok(Some(tok)) = db.get_cached_api_token("am_mint_binimum") {
-            return Some(tok);
+    fn get_or_refresh_binimum_token(&self, db: &Mutex<LibraryDb>, logger: &DebugLogger) -> Option<String> {
+        {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Ok(Some(tok)) = guard.get_cached_api_token("am_mint_binimum") {
+                return Some(tok);
+            }
         }
         let resp = self
             .http
@@ -171,7 +178,10 @@ impl ArtworkResolver {
             .get("expiresAt")
             .and_then(|v| v.as_i64())
             .unwrap_or_else(|| chrono::Utc::now().timestamp() + 3600);
-        let _ = db.put_cached_api_token("am_mint_binimum", &token, exp);
+        {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = guard.put_cached_api_token("am_mint_binimum", &token, exp);
+        }
         logger.log("INFO", "artwork", "Refreshed cached am-mint.binimum.org token");
         Some(token)
     }
@@ -226,14 +236,41 @@ impl Default for ArtworkResolver {
 
 /// Decodes looping animated cover / Spotify Canvas video frames to PNG bytes via ffmpeg,
 /// halting immediately when Low-GPU / Background Game Mode is enabled.
+#[derive(Clone)]
+pub struct AnimatedFrameFeed {
+    latest_png: Arc<Mutex<Option<Vec<u8>>>>,
+    frame_seq: Arc<AtomicU64>,
+    last_polled_seq: Arc<AtomicU64>,
+}
+
+impl AnimatedFrameFeed {
+    /// Reads the latest decoded JPEG frame without touching `AnimatedCoverDecoder`'s mutex.
+    pub fn poll(&self) -> Option<Vec<u8>> {
+        let seq = self.frame_seq.load(Ordering::Acquire);
+        if seq == 0 || seq == self.last_polled_seq.load(Ordering::Relaxed) {
+            return None;
+        }
+        let frame = self
+            .latest_png
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if frame.is_some() {
+            self.last_polled_seq.store(seq, Ordering::Relaxed);
+        }
+        frame
+    }
+}
+
 pub struct AnimatedCoverDecoder {
     latest_png: Arc<Mutex<Option<Vec<u8>>>>,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     active_url: Mutex<Option<String>>,
     active_quality: Mutex<String>,
+    paused_target: Mutex<Option<(String, String)>>,
     frame_seq: Arc<AtomicU64>,
-    last_polled_seq: AtomicU64,
+    last_polled_seq: Arc<AtomicU64>,
 }
 
 impl AnimatedCoverDecoder {
@@ -244,8 +281,17 @@ impl AnimatedCoverDecoder {
             worker: None,
             active_url: Mutex::new(None),
             active_quality: Mutex::new("medium".to_string()),
+            paused_target: Mutex::new(None),
             frame_seq: Arc::new(AtomicU64::new(0)),
-            last_polled_seq: AtomicU64::new(0),
+            last_polled_seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn frame_feed(&self) -> AnimatedFrameFeed {
+        AnimatedFrameFeed {
+            latest_png: Arc::clone(&self.latest_png),
+            frame_seq: Arc::clone(&self.frame_seq),
+            last_polled_seq: Arc::clone(&self.last_polled_seq),
         }
     }
 
@@ -263,8 +309,39 @@ impl AnimatedCoverDecoder {
         }
         *self.latest_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.active_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.paused_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.frame_seq.store(0, Ordering::Release);
         self.last_polled_seq.store(0, Ordering::Relaxed);
+    }
+
+    /// Stops decoding while remembering the active URL/quality so `resume()` can restart it.
+    pub fn pause(&mut self) {
+        let cur_url = self
+            .active_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let cur_q = self
+            .active_quality
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        self.stop();
+        if let Some(url) = cur_url {
+            *self.paused_target.lock().unwrap_or_else(|e| e.into_inner()) = Some((url, cur_q));
+        }
+    }
+
+    /// Restarts the previously paused animated cover if any.
+    pub fn resume(&mut self, quality: &str, logger: &DebugLogger) {
+        let target = self
+            .paused_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some((url, _prev_q)) = target {
+            self.start(&url, quality, logger);
+        }
     }
 
     pub fn start(&mut self, url: &str, quality: &str, logger: &DebugLogger) {
@@ -272,6 +349,7 @@ impl AnimatedCoverDecoder {
             "low" | "medium" | "high" => quality,
             _ => "medium",
         };
+        *self.paused_target.lock().unwrap_or_else(|e| e.into_inner()) = None;
         {
             let cur_url = self.active_url.lock().unwrap_or_else(|e| e.into_inner());
             let cur_q = self.active_quality.lock().unwrap_or_else(|e| e.into_inner());
@@ -400,19 +478,7 @@ impl AnimatedCoverDecoder {
     }
 
     pub fn latest_frame_png(&self) -> Option<Vec<u8>> {
-        let seq = self.frame_seq.load(Ordering::Acquire);
-        if seq == 0 || seq == self.last_polled_seq.load(Ordering::Relaxed) {
-            return None;
-        }
-        let frame = self
-            .latest_png
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if frame.is_some() {
-            self.last_polled_seq.store(seq, Ordering::Relaxed);
-        }
-        frame
+        self.frame_feed().poll()
     }
 }
 

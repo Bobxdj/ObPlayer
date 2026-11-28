@@ -2,6 +2,7 @@ use crate::db::LibraryDb;
 use crate::error::{ObError, Result};
 use reqwest::blocking::Client;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub struct DiskAudioCache {
@@ -23,14 +24,17 @@ impl DiskAudioCache {
 
     pub fn download_and_cache(
         &self,
-        db: &LibraryDb,
+        db: &Mutex<LibraryDb>,
         cache_key: &str,
         url: &str,
         ext: &str,
         max_gb: f64,
     ) -> Result<PathBuf> {
-        if let Some(existing) = db.get_cached_path(cache_key)? {
-            return Ok(PathBuf::from(existing));
+        {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = guard.get_cached_path(cache_key)? {
+                return Ok(PathBuf::from(existing));
+            }
         }
 
         let resp = self
@@ -54,13 +58,16 @@ impl DiskAudioCache {
         std::fs::write(&file_path, &bytes)?;
 
         let max_bytes = ((max_gb.max(0.5) * 1024.0 * 1024.0 * 1024.0) as i64).max(512 * 1024 * 1024);
-        db.put_cache_entry(
-            cache_key,
-            &file_path.to_string_lossy(),
-            bytes.len() as i64,
-            ext,
-            max_bytes,
-        )?;
+        {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            guard.put_cache_entry(
+                cache_key,
+                &file_path.to_string_lossy(),
+                bytes.len() as i64,
+                ext,
+                max_bytes,
+            )?;
+        }
 
         Ok(file_path)
     }

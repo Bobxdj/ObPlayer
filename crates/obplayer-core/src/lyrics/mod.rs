@@ -72,7 +72,7 @@ impl LyricsWaterfall {
     #[allow(clippy::too_many_arguments)]
     pub fn fetch_or_cached(
         &self,
-        db: &LibraryDb,
+        db: &Mutex<LibraryDb>,
         logger: &DebugLogger,
         track_key: &str,
         title: &str,
@@ -81,8 +81,12 @@ impl LyricsWaterfall {
         duration_secs: f64,
         yt_video_id: Option<&str>,
     ) -> Option<LyricsDocument> {
-        // 1. Check local SQLite lyrics_cache (ignore empty docs)
-        if let Ok(Some(cached_json)) = db.get_cached_lyrics(track_key) {
+        // 1. Check local SQLite lyrics_cache briefly (ignore empty docs)
+        let cached_json = {
+            let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get_cached_lyrics(track_key).ok().flatten()
+        };
+        if let Some(cached_json) = cached_json {
             if let Ok(doc) = serde_json::from_str::<LyricsDocument>(&cached_json) {
                 if !doc.lines.is_empty() {
                     return Some(doc);
@@ -98,7 +102,8 @@ impl LyricsWaterfall {
                 format!("BetterLyrics matched '{title}' ({} lines)", doc.lines.len()),
             );
             if let Ok(j) = serde_json::to_string(&doc) {
-                let _ = db.put_cached_lyrics(track_key, &j);
+                let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = guard.put_cached_lyrics(track_key, &j);
             }
             return Some(doc);
         }
@@ -108,7 +113,8 @@ impl LyricsWaterfall {
             if let Some(doc) = self.fetch_simpmusic(title, artist, yt_video_id) {
                 logger.log("INFO", "lyrics", format!("SimpMusic matched '{title}'"));
                 if let Ok(j) = serde_json::to_string(&doc) {
-                    let _ = db.put_cached_lyrics(track_key, &j);
+                    let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = guard.put_cached_lyrics(track_key, &j);
                 }
                 return Some(doc);
             }
@@ -120,7 +126,8 @@ impl LyricsWaterfall {
         if let Some(doc) = self.fetch_lrclib(title, artist, album, duration_secs) {
             logger.log("INFO", "lyrics", format!("LRCLIB matched '{title}'"));
             if let Ok(j) = serde_json::to_string(&doc) {
-                let _ = db.put_cached_lyrics(track_key, &j);
+                let guard = db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = guard.put_cached_lyrics(track_key, &j);
             }
             return Some(doc);
         }

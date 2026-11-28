@@ -9,7 +9,7 @@ pub mod online;
 pub mod scanner;
 pub mod windows_native;
 
-use artwork::{AnimatedCoverDecoder, ArtworkResolver, ResolvedArtworkDto};
+use artwork::{AnimatedCoverDecoder, AnimatedFrameFeed, ArtworkResolver, ResolvedArtworkDto};
 use audio::engine::{AudioEngineHandle, HostCommand};
 use audio::{
     AudioDeviceInfo, EqConfig, OutputMode, PlaybackStateDto, QueuedTrack, ReplayGainMode,
@@ -44,6 +44,7 @@ pub struct ObPlayerCore {
     pub lyrics: LyricsWaterfall,
     pub artwork: ArtworkResolver,
     pub video_decoder: Mutex<AnimatedCoverDecoder>,
+    pub anim_feed: AnimatedFrameFeed,
     pub logger: DebugLogger,
     pub social: SocialIntegrations,
     #[cfg(target_os = "windows")]
@@ -96,6 +97,8 @@ impl ObPlayerCore {
             &logger,
             desktop_cfg.auto_pause_on_lock,
         );
+        let decoder = AnimatedCoverDecoder::new();
+        let anim_feed = decoder.frame_feed();
 
         Ok(Self {
             data_dir: dir,
@@ -107,7 +110,8 @@ impl ObPlayerCore {
             spotify: SpotifyClient::new(),
             lyrics: LyricsWaterfall::new(),
             artwork: ArtworkResolver::new(),
-            video_decoder: Mutex::new(AnimatedCoverDecoder::new()),
+            video_decoder: Mutex::new(decoder),
+            anim_feed,
             logger,
             social: SocialIntegrations::new(),
             #[cfg(target_os = "windows")]
@@ -116,8 +120,7 @@ impl ObPlayerCore {
     }
 
     pub fn scan_folder(&self, folder: &str) -> Result<ScanReport> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        scanner::scan_folder(&db, Path::new(folder))
+        scanner::scan_folder(&self.db, Path::new(folder))
     }
 
     pub fn list_folders(&self) -> Result<Vec<LibraryFolderDto>> {
@@ -146,6 +149,10 @@ impl ObPlayerCore {
 
     pub fn get_state(&self) -> PlaybackStateDto {
         self.engine.get_state()
+    }
+
+    pub fn get_state_summary(&self) -> PlaybackStateDto {
+        self.engine.get_state_summary()
     }
 
     pub fn poll_telemetry(&self, out: &mut [f32; TELEMETRY_LEN]) {
@@ -192,12 +199,14 @@ impl ObPlayerCore {
         queue: Option<Vec<QueuedTrack>>,
         queue_index: Option<usize>,
     ) -> Result<ResolvedPlayback> {
-        let (resolved, sponsor_enabled) = {
+        let sponsor_enabled = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            let online = db.load_online_settings().unwrap_or_default();
-            let res = resolve_track_for_playback(&db, &self.cache, &self.hifi, &self.ytm, &track)?;
-            (res, online.sponsorblock_enabled)
+            db.load_online_settings()
+                .unwrap_or_default()
+                .sponsorblock_enabled
         };
+        let resolved =
+            resolve_track_for_playback(&self.db, &self.cache, &self.hifi, &self.ytm, &track)?;
         let yt_vid = track.yt_video_id.clone();
         track.path = resolved.local_path.clone();
         self.engine.send(HostCommand::PlayTrack {
@@ -468,8 +477,7 @@ impl ObPlayerCore {
             cover_url,
             &target,
         )?;
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = scanner::scan_folder(&db, &target);
+        let _ = scanner::scan_folder(&self.db, &target);
         Ok(saved.to_string_lossy().to_string())
     }
 
@@ -598,9 +606,8 @@ impl ObPlayerCore {
         duration_secs: f64,
         yt_video_id: Option<&str>,
     ) -> Option<LyricsDocument> {
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         self.lyrics.fetch_or_cached(
-            &db,
+            &self.db,
             &self.logger,
             track_key,
             title,
@@ -626,9 +633,8 @@ impl ObPlayerCore {
             let vs = db.load_visual_settings().unwrap_or_default();
             (vs.artwork_priority, vs.low_gpu_mode, vs.cover_quality)
         };
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let res = self.artwork.resolve_or_cached(
-            &db,
+            &self.db,
             &self.logger,
             track_key,
             title,
@@ -638,7 +644,6 @@ impl ObPlayerCore {
             fallback_cover_url,
             &priority,
         );
-        drop(db);
 
         let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
         if low_gpu {
@@ -652,14 +657,23 @@ impl ObPlayerCore {
     }
 
     pub fn poll_animated_cover_frame(&self) -> Option<Vec<u8>> {
-        let dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
-        dec.latest_frame_png()
+        self.anim_feed.poll()
     }
 
     pub fn set_animated_cover_paused(&self, paused: bool) {
         if paused {
             let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
-            dec.stop();
+            dec.pause();
+        } else {
+            let (low_gpu, cover_quality) = {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                let vs = db.load_visual_settings().unwrap_or_default();
+                (vs.low_gpu_mode, vs.cover_quality)
+            };
+            if !low_gpu {
+                let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
+                dec.resume(&cover_quality, &self.logger);
+            }
         }
     }
 
@@ -908,6 +922,145 @@ mod integration_tests {
         core.poll_telemetry(&mut tel);
         core.save_session_now().unwrap();
         drop(core);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn poll_frame_lock_free_and_pause_resume_target() {
+        let base = std::env::temp_dir().join("obplayer_perf_test_1");
+        let _ = std::fs::remove_dir_all(&base);
+        let core = ObPlayerCore::init(Some(base.join("data"))).unwrap();
+
+        // Holding video_decoder lock must NOT block poll_animated_cover_frame.
+        {
+            let _guard = core.video_decoder.lock().unwrap();
+            let t0 = std::time::Instant::now();
+            assert!(core.poll_animated_cover_frame().is_none());
+            assert!(
+                t0.elapsed() < std::time::Duration::from_millis(50),
+                "poll_animated_cover_frame blocked on video_decoder lock"
+            );
+        }
+
+        // pause() remembers active URL so resume() can pick it back up.
+        // Use a local nonexistent path so ffmpeg fails fast with no network wait.
+        {
+            let fake_local = base.join("data").join("fake.mp4")
+                .to_string_lossy().to_string();
+            let mut dec = core.video_decoder.lock().unwrap();
+            dec.start(&fake_local, "medium", &core.logger);
+            assert_eq!(dec.active_url().as_deref(), Some(fake_local.as_str()));
+            // pause() must snapshot active_url into paused_target, then stop worker
+            dec.pause();
+            assert!(dec.active_url().is_none());
+            // resume() must restart with the saved URL (and new quality)
+            dec.resume("high", &core.logger);
+            assert_eq!(dec.active_url().as_deref(), Some(fake_local.as_str()));
+            dec.stop();
+        }
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn state_summary_omits_queue_and_tracks_queue_version() {
+        let base = std::env::temp_dir().join("obplayer_perf_test_2");
+        let _ = std::fs::remove_dir_all(&base);
+        let core = ObPlayerCore::init(Some(base.join("data"))).unwrap();
+
+        let v0 = core.get_state_summary().queue_version;
+        let tracks = vec![audio::QueuedTrack {
+            id: 1,
+            path: "a.flac".into(),
+            title: "Song A".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            album_artist: "Artist".into(),
+            track_number: Some(1),
+            disc_number: Some(1),
+            duration_secs: 180.0,
+            replay_gain: audio::ReplayGainInfo {
+                track_gain_db: None,
+                album_gain_db: None,
+                track_peak: None,
+                album_peak: None,
+            },
+            source: "local".into(),
+            isrc: None,
+            spotify_uri: None,
+            yt_video_id: None,
+            is_podcast: false,
+        }];
+        core.send_command(HostCommand::SetQueue {
+            queue: tracks,
+            queue_index: Some(0),
+        });
+        // Give audio host thread a brief moment to apply command.
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let full = core.get_state();
+        let summary = core.get_state_summary();
+        assert_eq!(full.queue.len(), 1);
+        assert!(summary.queue.is_empty());
+        assert_eq!(full.queue_version, summary.queue_version);
+        assert!(summary.queue_version > v0);
+
+        drop(core);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_folder_does_not_hold_lock_across_files() {
+        // Verify scanner::scan_folder uses per-file locking (not one lock for the whole scan).
+        // We call it directly (no ObPlayerCore audio engine) to avoid CPAL/audio thread
+        // interactions. The key invariant: query_tracks can acquire the db lock between files.
+        use std::sync::{Arc, Mutex};
+        use crate::db::LibraryDb;
+
+        let base = std::env::temp_dir().join("obplayer_scan_lock_test");
+        let _ = std::fs::remove_dir_all(&base);
+        let data_dir = base.join("data");
+        let music_dir = base.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        for i in 0..20 {
+            write_test_wav(&music_dir.join(format!("track_{i:02}.wav")));
+        }
+
+        let db = Arc::new(Mutex::new(
+            LibraryDb::open(&data_dir.join("library.db")).unwrap(),
+        ));
+
+        // Run scanner in background thread
+        let db_bg = Arc::clone(&db);
+        let music_dir_clone = music_dir.clone();
+        let scanner_join = std::thread::spawn(move || {
+            crate::scanner::scan_folder(&db_bg, &music_dir_clone).unwrap()
+        });
+
+        // Meanwhile, query_tracks must not block for more than 50ms at a time
+        let mut max_wait = std::time::Duration::ZERO;
+        for _ in 0..30 {
+            let t0 = std::time::Instant::now();
+            {
+                let guard = db.lock().unwrap();
+                let _ = guard.query_tracks("", 50, 0);
+            }
+            let elapsed = t0.elapsed();
+            if elapsed > max_wait {
+                max_wait = elapsed;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let rep = scanner_join.join().unwrap();
+        assert_eq!(rep.updated_tracks, 20, "scanner should have found 20 tracks");
+        assert!(
+            max_wait < std::time::Duration::from_millis(100),
+            "db lock was held too long during scan: {max_wait:?}"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

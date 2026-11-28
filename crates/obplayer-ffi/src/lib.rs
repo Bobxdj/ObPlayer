@@ -97,6 +97,15 @@ pub extern "C" fn obplayer_get_state_json(handle: *mut ObPlayerHandle) -> *mut c
 }
 
 #[no_mangle]
+pub extern "C" fn obplayer_get_state_summary_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    to_c_string(&h.core.get_state_summary())
+}
+
+#[no_mangle]
 pub extern "C" fn obplayer_list_devices_json(handle: *mut ObPlayerHandle) -> *mut c_char {
     if handle.is_null() {
         return ptr::null_mut();

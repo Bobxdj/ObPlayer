@@ -39,6 +39,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   PlaybackStateDto _state = PlaybackStateDto();
   MediaVisualSettingsDto _visualSettings = const MediaVisualSettingsDto();
   DesktopSettingsDto _desktopSettings = const DesktopSettingsDto();
+  List<PlaylistDto> _playlists = const [];
   int _navIndex = 0;
   final List<int> _backStack = [];
   final List<int> _forwardStack = [];
@@ -93,6 +94,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
       }
       final vs = bridge.getVisualSettings();
       final ds = bridge.getDesktopSettings();
+      final playlists = bridge.listPlaylists();
 
       // Handle initial CLI files (from Explorer file association / context menu)
       final enqueue = widget.launchArgs.contains('--enqueue');
@@ -106,6 +108,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         _state = bridge.getState();
         _visualSettings = vs;
         _desktopSettings = ds;
+        _playlists = playlists;
         _tokens = _tokens.copyWith(reduceEffects: vs.lowGpuMode);
       });
       _ticker.start();
@@ -114,15 +117,44 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         final nextState = _bridge!.getState();
         _handleNativeEvents(_bridge!.pollNativeEvents());
         _syncIntegrations(nextState);
-        setState(() {
+        if (_shouldRebuildForState(_state, nextState)) {
+          setState(() {
+            _state = nextState;
+          });
+        } else {
           _state = nextState;
-        });
+        }
       });
     } catch (e) {
       if (mounted) {
         setState(() => _initError = e.toString());
       }
     }
+  }
+
+  void _refreshPlaylists() {
+    final bridge = _bridge;
+    if (bridge == null || !mounted) return;
+    final next = bridge.listPlaylists();
+    setState(() => _playlists = next);
+  }
+
+  bool _shouldRebuildForState(PlaybackStateDto prev, PlaybackStateDto next) {
+    return prev.isPlaying != next.isPlaying ||
+        prev.muted != next.muted ||
+        (prev.volume - next.volume).abs() > 1e-4 ||
+        prev.currentTrack?.id != next.currentTrack?.id ||
+        prev.currentTrack?.path != next.currentTrack?.path ||
+        prev.queueIndex != next.queueIndex ||
+        prev.queueVersion != next.queueVersion ||
+        prev.outputMode != next.outputMode ||
+        prev.selectedDevice != next.selectedDevice ||
+        prev.sampleRate != next.sampleRate ||
+        prev.channels != next.channels ||
+        (prev.playbackSpeed - next.playbackSpeed).abs() > 1e-4 ||
+        prev.sleepTimerActive != next.sleepTimerActive ||
+        prev.sleepTimerEndOfTrack != next.sleepTimerEndOfTrack ||
+        prev.statusMessage != next.statusMessage;
   }
 
   void _handleNativeEvents(List<NativeEventDto> events) {
@@ -360,7 +392,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                               child: Row(
                                                 children: [
                                                   _Sidebar(
-                                                    bridge: _bridge!,
+                                                    playlists: _playlists,
                                                     tokens: tk,
                                                     selectedIndex: _navIndex,
                                                     onSelect: _navigateTo,
@@ -413,11 +445,13 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                                                   bridge: _bridge!,
                                                                   state: _state,
                                                                   tokens: tk,
+                                                                  onPlaylistsChanged: _refreshPlaylists,
                                                                 ),
                                                               3 => PlaylistsScreen(
                                                                   key: const ValueKey('playlists'),
                                                                   bridge: _bridge!,
                                                                   tokens: tk,
+                                                                  onPlaylistsChanged: _refreshPlaylists,
                                                                 ),
                                                               4 => PodcastsScreen(
                                                                   key: const ValueKey('podcasts'),
@@ -549,7 +583,7 @@ class _TopToolbar extends StatelessWidget {
 }
 
 class _Sidebar extends StatelessWidget {
-  final ObPlayerBridge bridge;
+  final List<PlaylistDto> playlists;
   final ObTokens tokens;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
@@ -558,7 +592,7 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onHideToTray;
 
   const _Sidebar({
-    required this.bridge,
+    required this.playlists,
     required this.tokens,
     required this.selectedIndex,
     required this.onSelect,
@@ -569,8 +603,6 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final playlists = bridge.listPlaylists();
-
     return Container(
       width: 230,
       decoration: const BoxDecoration(
