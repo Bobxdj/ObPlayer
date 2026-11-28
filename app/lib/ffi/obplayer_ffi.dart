@@ -81,6 +81,13 @@ typedef _PollFrameDart = Pointer<Uint8> Function(Pointer<Void>, Pointer<IntPtr>)
 typedef _SetPausedNative = Int32 Function(Pointer<Void>, Bool);
 typedef _SetPausedDart = int Function(Pointer<Void>, bool);
 
+// Milestone 4 FFI signatures
+typedef _OpenFilesNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Bool);
+typedef _OpenFilesDart = int Function(Pointer<Void>, Pointer<Utf8>, bool);
+
+typedef _RateTrackNative = Int32 Function(Pointer<Void>, Int64, Int32);
+typedef _RateTrackDart = int Function(Pointer<Void>, int, int);
+
 DynamicLibrary _openObPlayerLib() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   final candidates = [
@@ -534,6 +541,115 @@ class DebugLogEntry {
       );
 }
 
+// --- Milestone 4 DTOs ---
+class DesktopSettingsDto {
+  final bool minimizeToTray;
+  final bool autoPauseOnLock;
+  final bool trackChangeToast;
+  final bool startWithWindows;
+  final bool globalHotkeysEnabled;
+  final bool discordRpcEnabled;
+  final String discordAppId;
+  final bool listenbrainzEnabled;
+  final String listenbrainzToken;
+  final bool lastfmEnabled;
+  final String lastfmApiKey;
+  final String lastfmApiSecret;
+  final String lastfmSessionKey;
+
+  const DesktopSettingsDto({
+    this.minimizeToTray = true,
+    this.autoPauseOnLock = true,
+    this.trackChangeToast = true,
+    this.startWithWindows = false,
+    this.globalHotkeysEnabled = true,
+    this.discordRpcEnabled = false,
+    this.discordAppId = '1300000000000000000',
+    this.listenbrainzEnabled = false,
+    this.listenbrainzToken = '',
+    this.lastfmEnabled = false,
+    this.lastfmApiKey = '',
+    this.lastfmApiSecret = '',
+    this.lastfmSessionKey = '',
+  });
+
+  DesktopSettingsDto copyWith({
+    bool? minimizeToTray,
+    bool? autoPauseOnLock,
+    bool? trackChangeToast,
+    bool? startWithWindows,
+    bool? globalHotkeysEnabled,
+    bool? discordRpcEnabled,
+    String? discordAppId,
+    bool? listenbrainzEnabled,
+    String? listenbrainzToken,
+    bool? lastfmEnabled,
+    String? lastfmApiKey,
+    String? lastfmApiSecret,
+    String? lastfmSessionKey,
+  }) {
+    return DesktopSettingsDto(
+      minimizeToTray: minimizeToTray ?? this.minimizeToTray,
+      autoPauseOnLock: autoPauseOnLock ?? this.autoPauseOnLock,
+      trackChangeToast: trackChangeToast ?? this.trackChangeToast,
+      startWithWindows: startWithWindows ?? this.startWithWindows,
+      globalHotkeysEnabled: globalHotkeysEnabled ?? this.globalHotkeysEnabled,
+      discordRpcEnabled: discordRpcEnabled ?? this.discordRpcEnabled,
+      discordAppId: discordAppId ?? this.discordAppId,
+      listenbrainzEnabled: listenbrainzEnabled ?? this.listenbrainzEnabled,
+      listenbrainzToken: listenbrainzToken ?? this.listenbrainzToken,
+      lastfmEnabled: lastfmEnabled ?? this.lastfmEnabled,
+      lastfmApiKey: lastfmApiKey ?? this.lastfmApiKey,
+      lastfmApiSecret: lastfmApiSecret ?? this.lastfmApiSecret,
+      lastfmSessionKey: lastfmSessionKey ?? this.lastfmSessionKey,
+    );
+  }
+
+  factory DesktopSettingsDto.fromJson(Map<String, dynamic> j) => DesktopSettingsDto(
+        minimizeToTray: j['minimize_to_tray'] as bool? ?? true,
+        autoPauseOnLock: j['auto_pause_on_lock'] as bool? ?? true,
+        trackChangeToast: j['track_change_toast'] as bool? ?? true,
+        startWithWindows: j['start_with_windows'] as bool? ?? false,
+        globalHotkeysEnabled: j['global_hotkeys_enabled'] as bool? ?? true,
+        discordRpcEnabled: j['discord_rpc_enabled'] as bool? ?? false,
+        discordAppId: j['discord_app_id'] as String? ?? '1300000000000000000',
+        listenbrainzEnabled: j['listenbrainz_enabled'] as bool? ?? false,
+        listenbrainzToken: j['listenbrainz_token'] as String? ?? '',
+        lastfmEnabled: j['lastfm_enabled'] as bool? ?? false,
+        lastfmApiKey: j['lastfm_api_key'] as String? ?? '',
+        lastfmApiSecret: j['lastfm_api_secret'] as String? ?? '',
+        lastfmSessionKey: j['lastfm_session_key'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'minimize_to_tray': minimizeToTray,
+        'auto_pause_on_lock': autoPauseOnLock,
+        'track_change_toast': trackChangeToast,
+        'start_with_windows': startWithWindows,
+        'global_hotkeys_enabled': globalHotkeysEnabled,
+        'discord_rpc_enabled': discordRpcEnabled,
+        'discord_app_id': discordAppId,
+        'listenbrainz_enabled': listenbrainzEnabled,
+        'listenbrainz_token': listenbrainzToken,
+        'lastfm_enabled': lastfmEnabled,
+        'lastfm_api_key': lastfmApiKey,
+        'lastfm_api_secret': lastfmApiSecret,
+        'lastfm_session_key': lastfmSessionKey,
+      };
+}
+
+class NativeEventDto {
+  final String kind;
+  final List<String> paths;
+
+  const NativeEventDto({required this.kind, required this.paths});
+
+  factory NativeEventDto.fromJson(Map<String, dynamic> j) => NativeEventDto(
+        kind: j['kind'] as String? ?? '',
+        paths: (j['paths'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      );
+}
+
 class EqConfig {
   final bool enabled;
   final double preampDb;
@@ -897,6 +1013,17 @@ class ObPlayerBridge {
   late final _IntOneStrDart _saveVisualSettings;
   late final _GetStrDart _getDebugLogs;
   late final _ClearCacheDart _clearDebugLogs;
+  late final _GetStrDart _getDesktopSettings;
+  late final _IntOneStrDart _saveDesktopSettings;
+  late final _SetPausedDart _notifyPlaybackStatus;
+  late final _ClearCacheDart _scrobbleCurrent;
+  late final _RateTrackDart _rateTrack;
+  late final _OpenFilesDart _openLocalFiles;
+  late final _GetStrDart _regWinAssoc;
+  late final _GetStrDart _pollNativeEvents;
+  late final _SetPausedDart _setMiniPlayer;
+  late final _ClearCacheDart _hideToTray;
+  late final _ClearCacheDart _showMainWindow;
 
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
@@ -935,6 +1062,17 @@ class ObPlayerBridge {
     _saveVisualSettings = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_visual_settings_json');
     _getDebugLogs = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_debug_logs_json');
     _clearDebugLogs = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_clear_debug_logs');
+    _getDesktopSettings = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_desktop_settings_json');
+    _saveDesktopSettings = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_desktop_settings_json');
+    _notifyPlaybackStatus = _lib.lookupFunction<_SetPausedNative, _SetPausedDart>('obplayer_notify_playback_status');
+    _scrobbleCurrent = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_scrobble_current');
+    _rateTrack = _lib.lookupFunction<_RateTrackNative, _RateTrackDart>('obplayer_rate_track');
+    _openLocalFiles = _lib.lookupFunction<_OpenFilesNative, _OpenFilesDart>('obplayer_open_local_files_json');
+    _regWinAssoc = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_register_windows_associations');
+    _pollNativeEvents = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_poll_native_events_json');
+    _setMiniPlayer = _lib.lookupFunction<_SetPausedNative, _SetPausedDart>('obplayer_set_mini_player');
+    _hideToTray = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_hide_to_tray');
+    _showMainWindow = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_show_main_window');
   }
 
   static Future<ObPlayerBridge> open({String? dataDir}) async {
@@ -1308,6 +1446,53 @@ class ObPlayerBridge {
   }
 
   void clearDebugLogs() => _clearDebugLogs(_handle);
+
+  // --- Milestone 4 Native Windows & Scrobbling APIs ---
+  DesktopSettingsDto getDesktopSettings() {
+    final str = _takeString(_getDesktopSettings(_handle), fallback: '{}');
+    return DesktopSettingsDto.fromJson(jsonDecode(str) as Map<String, dynamic>);
+  }
+
+  void saveDesktopSettings(DesktopSettingsDto s) {
+    final ptr = jsonEncode(s.toJson()).toNativeUtf8();
+    try {
+      _saveDesktopSettings(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  void notifyPlaybackStatus({bool showToast = false}) =>
+      _notifyPlaybackStatus(_handle, showToast);
+
+  void scrobbleCurrent() => _scrobbleCurrent(_handle);
+
+  void rateTrack(int trackId, int rating) => _rateTrack(_handle, trackId, rating);
+
+  int openLocalFiles(List<String> paths, {bool enqueueOnly = false}) {
+    final ptr = jsonEncode(paths).toNativeUtf8();
+    try {
+      return _openLocalFiles(_handle, ptr, enqueueOnly);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  Map<String, dynamic> registerWindowsAssociations() {
+    final str = _takeString(_regWinAssoc(_handle), fallback: '{}');
+    return jsonDecode(str) as Map<String, dynamic>;
+  }
+
+  List<NativeEventDto> pollNativeEvents() {
+    final str = _takeString(_pollNativeEvents(_handle), fallback: '[]');
+    return (jsonDecode(str) as List<dynamic>)
+        .map((e) => NativeEventDto.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void setMiniPlayer(bool mini) => _setMiniPlayer(_handle, mini);
+  void hideToTray() => _hideToTray(_handle);
+  void showMainWindow() => _showMainWindow(_handle);
 
   void dispose() {
     _dbWorker?.dispose();

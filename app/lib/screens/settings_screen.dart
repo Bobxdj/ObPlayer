@@ -39,6 +39,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   List<ApiHealthItem> _health = [];
   List<DebugLogEntry> _logs = [];
   bool _checkingHealth = false;
+  DesktopSettingsDto _desktop = const DesktopSettingsDto();
+  final TextEditingController _discordAppCtrl = TextEditingController();
+  final TextEditingController _lbTokenCtrl = TextEditingController();
+  final TextEditingController _lfmKeyCtrl = TextEditingController();
+  final TextEditingController _lfmSecretCtrl = TextEditingController();
+  final TextEditingController _lfmSkCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -46,12 +52,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _devices = widget.bridge.listDevices();
     _reloadOnline();
     _logs = widget.bridge.getDebugLogs();
+    _desktop = widget.bridge.getDesktopSettings();
+    _discordAppCtrl.text = _desktop.discordAppId;
+    _lbTokenCtrl.text = _desktop.listenbrainzToken;
+    _lfmKeyCtrl.text = _desktop.lastfmApiKey;
+    _lfmSecretCtrl.text = _desktop.lastfmApiSecret;
+    _lfmSkCtrl.text = _desktop.lastfmSessionKey;
   }
 
   @override
   void dispose() {
     _hifiUrlCtrl.dispose();
+    _discordAppCtrl.dispose();
+    _lbTokenCtrl.dispose();
+    _lfmKeyCtrl.dispose();
+    _lfmSecretCtrl.dispose();
+    _lfmSkCtrl.dispose();
     super.dispose();
+  }
+
+  void _updateDesktop(DesktopSettingsDto next) {
+    widget.bridge.saveDesktopSettings(next);
+    setState(() => _desktop = next);
   }
 
   void _reloadOnline() {
@@ -650,6 +672,161 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             );
                           },
                         ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Windows Desktop Integrations, Hotkeys & Scrobbling
+          _SectionCard(
+            tokens: tk,
+            telemetry: widget.bridge.telemetry,
+            title: 'Windows Desktop, Tray, Hotkeys, Discord RPC & Scrobbling',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 16,
+                  runSpacing: 4,
+                  children: [
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Checkbox(
+                        value: _desktop.minimizeToTray,
+                        onChanged: (v) => _updateDesktop(_desktop.copyWith(minimizeToTray: v ?? true)),
+                      ),
+                      const Text('Minimize to Tray'),
+                    ]),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Checkbox(
+                        value: _desktop.autoPauseOnLock,
+                        onChanged: (v) => _updateDesktop(_desktop.copyWith(autoPauseOnLock: v ?? true)),
+                      ),
+                      const Text('Auto-Pause on Win+L / Sleep'),
+                    ]),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Checkbox(
+                        value: _desktop.trackChangeToast,
+                        onChanged: (v) => _updateDesktop(_desktop.copyWith(trackChangeToast: v ?? true)),
+                      ),
+                      const Text('Track-Change Tray Toast'),
+                    ]),
+                    Row(mainAxisSize: MainAxisSize.min, children: [
+                      Checkbox(
+                        value: _desktop.startWithWindows,
+                        onChanged: (v) => _updateDesktop(_desktop.copyWith(startWithWindows: v ?? false)),
+                      ),
+                      const Text('Start with Windows (minimized)'),
+                    ]),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: () {
+                        final res = widget.bridge.registerWindowsAssociations();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(res['ok'] == true
+                                ? 'Registered .flac/.mp3/.wav/.m4a/.ogg/.opus & Explorer context menu!'
+                                : 'Registration error: ${res['error']}'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.app_registration_rounded, size: 18),
+                      label: const Text('Register File Associations & Explorer Menu'),
+                    ),
+                    const SizedBox(width: 12),
+                    Text('Global Hotkeys: Ctrl+Alt+Space / Left / Right / 5 / M',
+                        style: TextStyle(fontSize: 11.5, color: tk.textSecondary)),
+                  ],
+                ),
+                const Divider(height: 20),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: _desktop.discordRpcEnabled,
+                      onChanged: (v) => _updateDesktop(_desktop.copyWith(discordRpcEnabled: v ?? false)),
+                    ),
+                    const Text('Discord Rich Presence'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _discordAppCtrl,
+                        decoration: const InputDecoration(isDense: true, labelText: 'Discord App ID'),
+                        onSubmitted: (v) => _updateDesktop(_desktop.copyWith(discordAppId: v.trim())),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: _desktop.listenbrainzEnabled,
+                      onChanged: (v) => _updateDesktop(_desktop.copyWith(listenbrainzEnabled: v ?? false)),
+                    ),
+                    const Text('ListenBrainz'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: TextField(
+                        controller: _lbTokenCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(isDense: true, labelText: 'ListenBrainz User Token'),
+                        onSubmitted: (v) => _updateDesktop(_desktop.copyWith(listenbrainzToken: v.trim())),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: _desktop.lastfmEnabled,
+                      onChanged: (v) => _updateDesktop(_desktop.copyWith(lastfmEnabled: v ?? false)),
+                    ),
+                    const Text('Last.fm'),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _lfmKeyCtrl,
+                        decoration: const InputDecoration(isDense: true, labelText: 'API Key'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _lfmSecretCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(isDense: true, labelText: 'API Secret'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        controller: _lfmSkCtrl,
+                        obscureText: true,
+                        decoration: const InputDecoration(isDense: true, labelText: 'Session Key'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () {
+                        _updateDesktop(_desktop.copyWith(
+                          discordAppId: _discordAppCtrl.text.trim(),
+                          listenbrainzToken: _lbTokenCtrl.text.trim(),
+                          lastfmApiKey: _lfmKeyCtrl.text.trim(),
+                          lastfmApiSecret: _lfmSecretCtrl.text.trim(),
+                          lastfmSessionKey: _lfmSkCtrl.text.trim(),
+                        ));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Saved Desktop & Scrobbling credentials')),
+                        );
+                      },
+                      child: const Text('Save'),
+                    ),
+                  ],
                 ),
               ],
             ),

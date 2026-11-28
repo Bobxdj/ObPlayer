@@ -5,7 +5,8 @@ use obplayer_core::audio::{
     EqConfig, OutputMode, QueuedTrack, ReplayGainMode, SleepTimerMode, TELEMETRY_LEN,
 };
 use obplayer_core::db::{
-    AudioMatchOverrideDto, MediaVisualSettingsDto, OnlineSettingsDto, SmartPlaylistDto,
+    AudioMatchOverrideDto, DesktopSettingsDto, MediaVisualSettingsDto, OnlineSettingsDto,
+    SmartPlaylistDto,
 };
 use obplayer_core::scanner::load_local_thumbnail;
 use obplayer_core::ObPlayerCore;
@@ -884,5 +885,156 @@ pub extern "C" fn obplayer_clear_debug_logs(handle: *mut ObPlayerHandle) -> i32 
     }
     let h = unsafe { &*handle };
     h.core.clear_debug_logs();
+    0
+}
+
+// --- Milestone 4 FFI Endpoints ---
+
+#[no_mangle]
+pub extern "C" fn obplayer_get_desktop_settings_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.load_desktop_settings() {
+        Ok(s) => to_c_string(&s),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_save_desktop_settings_json(
+    handle: *mut ObPlayerHandle,
+    json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(json_utf8) else {
+        return -2;
+    };
+    let Ok(s) = serde_json::from_str::<DesktopSettingsDto>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core.save_desktop_settings(&s).is_ok() {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_notify_playback_status(
+    handle: *mut ObPlayerHandle,
+    show_toast: bool,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.notify_playback_status(show_toast);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_scrobble_current(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.scrobble_current();
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_rate_track(
+    handle: *mut ObPlayerHandle,
+    track_id: i64,
+    rating: i32,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.core.rate_track(track_id, rating).is_ok() {
+        0
+    } else {
+        -2
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_open_local_files_json(
+    handle: *mut ObPlayerHandle,
+    paths_json_utf8: *const c_char,
+    enqueue_only: bool,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(paths_json_utf8) else {
+        return -2;
+    };
+    let Ok(paths) = serde_json::from_str::<Vec<String>>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    h.core
+        .open_local_files(&paths, enqueue_only)
+        .map(|c| c as i32)
+        .unwrap_or(-4)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_register_windows_associations(
+    handle: *mut ObPlayerHandle,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.register_windows_associations() {
+        Ok(_) => to_c_string(&serde_json::json!({ "ok": true })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_poll_native_events_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    to_c_string(&h.core.poll_native_events())
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_set_mini_player(handle: *mut ObPlayerHandle, mini: bool) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.set_mini_player(mini);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_hide_to_tray(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.hide_to_tray();
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_show_main_window(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.show_main_window();
     0
 }

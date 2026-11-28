@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show AppExitResponse;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'ffi/obplayer_ffi.dart';
 import 'screens/library_screen.dart';
 import 'screens/now_playing_screen.dart';
@@ -9,27 +10,36 @@ import 'screens/playlists_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/ob_tokens.dart';
 import 'widgets/ambient_backdrop.dart';
+import 'widgets/command_palette.dart';
+import 'widgets/mini_player.dart';
 import 'widgets/player_bar.dart';
 
-void main() {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const ObPlayerApp());
+  runApp(ObPlayerApp(launchArgs: args));
 }
 
 class ObPlayerApp extends StatefulWidget {
-  const ObPlayerApp({super.key});
+  final List<String> launchArgs;
+  const ObPlayerApp({super.key, this.launchArgs = const []});
 
   @override
   State<ObPlayerApp> createState() => _ObPlayerAppState();
 }
 
 class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStateMixin {
+  final GlobalKey<NavigatorState> _navKey = GlobalKey<NavigatorState>();
   ObTokens _tokens = const ObTokens();
   ObPlayerBridge? _bridge;
   String? _initError;
   PlaybackStateDto _state = PlaybackStateDto();
   MediaVisualSettingsDto _visualSettings = const MediaVisualSettingsDto();
+  DesktopSettingsDto _desktopSettings = const DesktopSettingsDto();
   int _navIndex = 0;
+  bool _miniPlayer = false;
+  int? _lastNotifiedTrackId;
+  bool? _lastNotifiedPlaying;
+  bool _scrobbledCurrent = false;
 
   late final Ticker _ticker;
   Timer? _stateTimer;
@@ -49,8 +59,8 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
       },
       onStateChange: (state) {
         if (_visualSettings.autoPauseGpuOnMinimize && _bridge != null) {
-          final minimized = state == AppLifecycleState.hidden ||
-              state == AppLifecycleState.paused;
+          final minimized =
+              state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
           _bridge!.setAnimatedCoverPaused(minimized);
           if (mounted) {
             setState(() {
@@ -74,17 +84,30 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         return;
       }
       final vs = bridge.getVisualSettings();
+      final ds = bridge.getDesktopSettings();
+
+      // Handle initial CLI files (from Explorer file association / context menu)
+      final enqueue = widget.launchArgs.contains('--enqueue');
+      final files = widget.launchArgs.where((a) => !a.startsWith('--')).toList();
+      if (files.isNotEmpty) {
+        bridge.openLocalFiles(files, enqueueOnly: enqueue);
+      }
+
       setState(() {
         _bridge = bridge;
         _state = bridge.getState();
         _visualSettings = vs;
+        _desktopSettings = ds;
         _tokens = _tokens.copyWith(reduceEffects: vs.lowGpuMode);
       });
       _ticker.start();
       _stateTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
         if (!mounted || _bridge == null) return;
+        final nextState = _bridge!.getState();
+        _handleNativeEvents(_bridge!.pollNativeEvents());
+        _syncIntegrations(nextState);
         setState(() {
-          _state = _bridge!.getState();
+          _state = nextState;
         });
       });
     } catch (e) {
@@ -92,6 +115,94 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         setState(() => _initError = e.toString());
       }
     }
+  }
+
+  void _handleNativeEvents(List<NativeEventDto> events) {
+    for (final ev in events) {
+      switch (ev.kind) {
+        case 'toggle_mini':
+          _toggleMiniPlayer();
+          break;
+        case 'rate_5':
+          final tid = _state.currentTrack?.id;
+          if (tid != null && tid > 0) {
+            _bridge?.rateTrack(tid, 5);
+          }
+          break;
+        case 'open_files':
+          if (ev.paths.isNotEmpty) {
+            _bridge?.openLocalFiles(ev.paths, enqueueOnly: false);
+          }
+          _bridge?.showMainWindow();
+          break;
+        case 'enqueue_files':
+          if (ev.paths.isNotEmpty) {
+            _bridge?.openLocalFiles(ev.paths, enqueueOnly: true);
+          }
+          break;
+        case 'quit':
+          _bridge?.saveSession();
+          SystemNavigator.pop();
+          break;
+      }
+    }
+  }
+
+  void _syncIntegrations(PlaybackStateDto st) {
+    final cur = st.currentTrack;
+    if (cur == null) return;
+    final trackChanged = cur.id != _lastNotifiedTrackId;
+    final playChanged = st.isPlaying != _lastNotifiedPlaying;
+    if (trackChanged) {
+      _scrobbledCurrent = false;
+    }
+    if (trackChanged || playChanged) {
+      _lastNotifiedTrackId = cur.id;
+      _lastNotifiedPlaying = st.isPlaying;
+      _bridge?.notifyPlaybackStatus(
+        showToast: trackChanged && _desktopSettings.trackChangeToast,
+      );
+    }
+    if (!_scrobbledCurrent &&
+        st.isPlaying &&
+        st.durationSecs > 20 &&
+        (st.positionSecs >= st.durationSecs * 0.5 || st.positionSecs >= 240)) {
+      _scrobbledCurrent = true;
+      _bridge?.scrobbleCurrent();
+    }
+  }
+
+  void _toggleMiniPlayer() {
+    final next = !_miniPlayer;
+    _bridge?.setMiniPlayer(next);
+    setState(() => _miniPlayer = next);
+  }
+
+  void _openCommandPalette() {
+    final ctx = _navKey.currentContext;
+    if (ctx == null || _bridge == null) return;
+    showDialog<void>(
+      context: ctx,
+      builder: (_) => CommandPaletteDialog(
+        bridge: _bridge!,
+        tokens: _tokens,
+        onNavigateTab: (idx) => setState(() => _navIndex = idx),
+        onToggleMiniPlayer: _toggleMiniPlayer,
+        onToggleLowGpu: () {
+          final next = MediaVisualSettingsDto(
+            artworkPriority: _visualSettings.artworkPriority,
+            lyricsOffsetMs: _visualSettings.lyricsOffsetMs,
+            lowGpuMode: !_visualSettings.lowGpuMode,
+            autoPauseGpuOnMinimize: _visualSettings.autoPauseGpuOnMinimize,
+          );
+          _bridge?.saveVisualSettings(next);
+          setState(() {
+            _visualSettings = next;
+            _tokens = _tokens.copyWith(reduceEffects: next.lowGpuMode);
+          });
+        },
+      ),
+    );
   }
 
   @override
@@ -105,118 +216,141 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'ObPlayer',
-      debugShowCheckedModeBanner: false,
-      theme: _tokens.toThemeData(),
-      home: Scaffold(
-        body: _initError != null
-            ? Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text('Failed to load obplayer_ffi.dll:\n$_initError'),
-                ),
-              )
-            : _bridge == null
-                ? const Center(child: CircularProgressIndicator())
-                : Stack(
-                    children: [
-                      Positioned.fill(
-                        child: AmbientBackdrop(
-                          telemetry: _bridge!.telemetry,
-                          tokens: _tokens,
-                        ),
-                      ),
-                      Column(
-                        children: [
-                          if (_state.statusMessage != null)
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                              color: _tokens.accent.withValues(alpha: 0.2),
-                              child: Text(
-                                _state.statusMessage!,
-                                style: TextStyle(fontSize: 12, color: _tokens.textPrimary),
-                              ),
-                            ),
-                          Expanded(
-                            child: Row(
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openCommandPalette,
+        const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true):
+            _toggleMiniPlayer,
+      },
+      child: Focus(
+        autofocus: true,
+        child: MaterialApp(
+          navigatorKey: _navKey,
+          title: 'ObPlayer',
+          debugShowCheckedModeBanner: false,
+          theme: _tokens.toThemeData(),
+          home: _miniPlayer && _bridge != null
+              ? MiniPlayerBar(
+                  bridge: _bridge!,
+                  state: _state,
+                  tokens: _tokens,
+                  onExpand: _toggleMiniPlayer,
+                )
+              : Scaffold(
+                  body: _initError != null
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text('Failed to load obplayer_ffi.dll:\n$_initError'),
+                          ),
+                        )
+                      : _bridge == null
+                          ? const Center(child: CircularProgressIndicator())
+                          : Stack(
                               children: [
-                                _Sidebar(
-                                  tokens: _tokens,
-                                  selectedIndex: _navIndex,
-                                  onSelect: (i) => setState(() => _navIndex = i),
-                                ),
-                                Expanded(
-                                  child: AnimatedSwitcher(
-                                    duration: const Duration(milliseconds: 180),
-                                    child: switch (_navIndex) {
-                                      0 => LibraryScreen(
-                                          key: const ValueKey('lib'),
-                                          bridge: _bridge!,
-                                          state: _state,
-                                          tokens: _tokens,
-                                        ),
-                                      1 => NowPlayingScreen(
-                                          key: const ValueKey('now_playing'),
-                                          bridge: _bridge!,
-                                          state: _state,
-                                          tokens: _tokens,
-                                          visualSettings: _visualSettings,
-                                          onVisualSettingsChanged: (next) {
-                                            _bridge!.saveVisualSettings(next);
-                                            setState(() {
-                                              _visualSettings = next;
-                                              _tokens = _tokens.copyWith(
-                                                reduceEffects: next.lowGpuMode,
-                                              );
-                                            });
-                                          },
-                                        ),
-                                      2 => PlaylistsScreen(
-                                          key: const ValueKey('playlists'),
-                                          bridge: _bridge!,
-                                          tokens: _tokens,
-                                        ),
-                                      3 => _QueueView(
-                                          key: const ValueKey('queue'),
-                                          bridge: _bridge!,
-                                          state: _state,
-                                          tokens: _tokens,
-                                        ),
-                                      _ => SettingsScreen(
-                                          key: const ValueKey('settings'),
-                                          bridge: _bridge!,
-                                          state: _state,
-                                          tokens: _tokens,
-                                          onTokensChanged: (next) =>
-                                              setState(() => _tokens = next),
-                                          visualSettings: _visualSettings,
-                                          onVisualSettingsChanged: (next) {
-                                            _bridge!.saveVisualSettings(next);
-                                            setState(() {
-                                              _visualSettings = next;
-                                              _tokens = _tokens.copyWith(
-                                                reduceEffects: next.lowGpuMode,
-                                              );
-                                            });
-                                          },
-                                        ),
-                                    },
+                                Positioned.fill(
+                                  child: AmbientBackdrop(
+                                    telemetry: _bridge!.telemetry,
+                                    tokens: _tokens,
                                   ),
+                                ),
+                                Column(
+                                  children: [
+                                    if (_state.statusMessage != null)
+                                      Container(
+                                        width: double.infinity,
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 16, vertical: 6),
+                                        color: _tokens.accent.withValues(alpha: 0.2),
+                                        child: Text(
+                                          _state.statusMessage!,
+                                          style: TextStyle(
+                                              fontSize: 12, color: _tokens.textPrimary),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: Row(
+                                        children: [
+                                          _Sidebar(
+                                            tokens: _tokens,
+                                            selectedIndex: _navIndex,
+                                            onSelect: (i) => setState(() => _navIndex = i),
+                                            onOpenPalette: _openCommandPalette,
+                                            onToggleMini: _toggleMiniPlayer,
+                                            onHideToTray: () => _bridge?.hideToTray(),
+                                          ),
+                                          Expanded(
+                                            child: AnimatedSwitcher(
+                                              duration: const Duration(milliseconds: 180),
+                                              child: switch (_navIndex) {
+                                                0 => LibraryScreen(
+                                                    key: const ValueKey('lib'),
+                                                    bridge: _bridge!,
+                                                    state: _state,
+                                                    tokens: _tokens,
+                                                  ),
+                                                1 => NowPlayingScreen(
+                                                    key: const ValueKey('now_playing'),
+                                                    bridge: _bridge!,
+                                                    state: _state,
+                                                    tokens: _tokens,
+                                                    visualSettings: _visualSettings,
+                                                    onVisualSettingsChanged: (next) {
+                                                      _bridge!.saveVisualSettings(next);
+                                                      setState(() {
+                                                        _visualSettings = next;
+                                                        _tokens = _tokens.copyWith(
+                                                          reduceEffects: next.lowGpuMode,
+                                                        );
+                                                      });
+                                                    },
+                                                  ),
+                                                2 => PlaylistsScreen(
+                                                    key: const ValueKey('playlists'),
+                                                    bridge: _bridge!,
+                                                    tokens: _tokens,
+                                                  ),
+                                                3 => _QueueView(
+                                                    key: const ValueKey('queue'),
+                                                    bridge: _bridge!,
+                                                    state: _state,
+                                                    tokens: _tokens,
+                                                  ),
+                                                _ => SettingsScreen(
+                                                    key: const ValueKey('settings'),
+                                                    bridge: _bridge!,
+                                                    state: _state,
+                                                    tokens: _tokens,
+                                                    onTokensChanged: (next) =>
+                                                        setState(() => _tokens = next),
+                                                    visualSettings: _visualSettings,
+                                                    onVisualSettingsChanged: (next) {
+                                                      _bridge!.saveVisualSettings(next);
+                                                      setState(() {
+                                                        _visualSettings = next;
+                                                        _tokens = _tokens.copyWith(
+                                                          reduceEffects: next.lowGpuMode,
+                                                        );
+                                                      });
+                                                    },
+                                                  ),
+                                              },
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    PlayerBar(
+                                      bridge: _bridge!,
+                                      state: _state,
+                                      tokens: _tokens,
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
-                          ),
-                          PlayerBar(
-                            bridge: _bridge!,
-                            state: _state,
-                            tokens: _tokens,
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                ),
+        ),
       ),
     );
   }
@@ -226,11 +360,17 @@ class _Sidebar extends StatelessWidget {
   final ObTokens tokens;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
+  final VoidCallback onOpenPalette;
+  final VoidCallback onToggleMini;
+  final VoidCallback onHideToTray;
 
   const _Sidebar({
     required this.tokens,
     required this.selectedIndex,
     required this.onSelect,
+    required this.onOpenPalette,
+    required this.onToggleMini,
+    required this.onHideToTray,
   });
 
   @override
@@ -243,7 +383,7 @@ class _Sidebar extends StatelessWidget {
       (Icons.tune_rounded, 'Settings & Health'),
     ];
     return Container(
-      width: 210,
+      width: 215,
       decoration: BoxDecoration(
         color: tokens.bgElevated,
         border: Border(right: BorderSide(color: tokens.borderSubtle)),
@@ -269,7 +409,31 @@ class _Sidebar extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 10),
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: onOpenPalette,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: tokens.bgSurface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: tokens.borderSubtle),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.search_rounded, size: 15, color: tokens.textSecondary),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('Command...',
+                        style: TextStyle(fontSize: 12, color: tokens.textSecondary)),
+                  ),
+                  Text('Ctrl+K', style: TextStyle(fontSize: 10.5, color: tokens.textSecondary)),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
           for (int i = 0; i < items.length; i++)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
@@ -306,6 +470,24 @@ class _Sidebar extends StatelessWidget {
                 ),
               ),
             ),
+          const Spacer(),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: onToggleMini,
+                  icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 15),
+                  label: const Text('Mini', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: 'Hide to System Tray',
+                icon: const Icon(Icons.visibility_off_rounded, size: 17),
+                onPressed: onHideToTray,
+              ),
+            ],
+          ),
         ],
       ),
     );
@@ -326,40 +508,59 @@ class _QueueView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final queue = List<TrackDto>.from(state.queue);
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Up Next (${state.queue.length})',
+            'Up Next (${queue.length}) — Drag to Reorder',
             style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700, color: tokens.textPrimary),
           ),
           const SizedBox(height: 14),
           Expanded(
-            child: state.queue.isEmpty
+            child: queue.isEmpty
                 ? Center(
                     child: Text('Queue is empty', style: TextStyle(color: tokens.textSecondary)),
                   )
-                : ListView.builder(
-                    itemCount: state.queue.length,
-                    itemExtent: 48,
+                : ReorderableListView.builder(
+                    itemCount: queue.length,
+                    onReorderItem: (oldIndex, newIndex) {
+                      final item = queue.removeAt(oldIndex);
+                      queue.insert(newIndex, item);
+                      int? nextIdx = state.queueIndex;
+                      if (nextIdx != null) {
+                        if (nextIdx == oldIndex) {
+                          nextIdx = newIndex;
+                        } else if (oldIndex < nextIdx && newIndex >= nextIdx) {
+                          nextIdx -= 1;
+                        } else if (oldIndex > nextIdx && newIndex <= nextIdx) {
+                          nextIdx += 1;
+                        }
+                      }
+                      bridge.sendCommand({
+                        'cmd': 'set_queue',
+                        'queue': queue.map((e) => e.toQueuedJson()).toList(),
+                        'queue_index': nextIdx,
+                      });
+                    },
                     itemBuilder: (context, index) {
-                      final t = state.queue[index];
+                      final t = queue[index];
                       final isCur = state.queueIndex == index;
                       return ListTile(
+                        key: ValueKey('q_${t.path}_$index'),
                         dense: true,
                         selected: isCur,
                         selectedColor: tokens.accent,
                         leading: Text('${index + 1}', style: TextStyle(color: tokens.textSecondary)),
                         title: Text(t.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                         subtitle: Text(t.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        onTap: () => bridge.sendCommand({
-                          'cmd': 'play_track',
-                          'track': t.toQueuedJson(),
-                          'queue': state.queue.map((e) => e.toQueuedJson()).toList(),
-                          'queue_index': index,
-                        }),
+                        onTap: () => bridge.resolveAndPlay(
+                          t,
+                          queue: queue,
+                          queueIndex: index,
+                        ),
                       );
                     },
                   ),

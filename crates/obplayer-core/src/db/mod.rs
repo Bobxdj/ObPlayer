@@ -183,6 +183,43 @@ impl Default for MediaVisualSettingsDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopSettingsDto {
+    pub minimize_to_tray: bool,
+    pub auto_pause_on_lock: bool,
+    pub track_change_toast: bool,
+    pub start_with_windows: bool,
+    pub global_hotkeys_enabled: bool,
+    pub discord_rpc_enabled: bool,
+    pub discord_app_id: String,
+    pub listenbrainz_enabled: bool,
+    pub listenbrainz_token: String,
+    pub lastfm_enabled: bool,
+    pub lastfm_api_key: String,
+    pub lastfm_api_secret: String,
+    pub lastfm_session_key: String,
+}
+
+impl Default for DesktopSettingsDto {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: true,
+            auto_pause_on_lock: true,
+            track_change_toast: true,
+            start_with_windows: false,
+            global_hotkeys_enabled: true,
+            discord_rpc_enabled: false,
+            discord_app_id: "1300000000000000000".to_string(),
+            listenbrainz_enabled: false,
+            listenbrainz_token: String::new(),
+            lastfm_enabled: false,
+            lastfm_api_key: String::new(),
+            lastfm_api_secret: String::new(),
+            lastfm_session_key: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedArtworkDto {
     pub apple_animated_url: Option<String>,
     pub spotify_canvas_url: Option<String>,
@@ -1119,6 +1156,47 @@ impl LibraryDb {
             Some(j) => Ok(serde_json::from_str(&j).unwrap_or_default()),
             None => Ok(MediaVisualSettingsDto::default()),
         }
+    }
+
+    pub fn save_desktop_settings(&self, s: &DesktopSettingsDto) -> Result<()> {
+        let json = serde_json::to_string(s)?;
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES ('desktop_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_desktop_settings(&self) -> Result<DesktopSettingsDto> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'desktop_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(j) => Ok(serde_json::from_str(&j).unwrap_or_default()),
+            None => Ok(DesktopSettingsDto::default()),
+        }
+    }
+
+    pub fn rate_track(&self, track_id: i64, rating: i32) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET rating = ?1 WHERE id = ?2",
+            params![rating.clamp(0, 5), track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn increment_play_count(&self, track_id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET play_count = play_count + 1 WHERE id = ?1",
+            params![track_id],
+        )?;
+        Ok(())
     }
 }
 

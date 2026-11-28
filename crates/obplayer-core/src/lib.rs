@@ -3,9 +3,11 @@ pub mod audio;
 pub mod db;
 pub mod error;
 pub mod health;
+pub mod integrations;
 pub mod lyrics;
 pub mod online;
 pub mod scanner;
+pub mod windows_native;
 
 use artwork::{AnimatedCoverDecoder, ArtworkResolver, ResolvedArtworkDto};
 use audio::engine::{AudioEngineHandle, HostCommand};
@@ -14,11 +16,13 @@ use audio::{
     SleepTimerMode, TELEMETRY_LEN,
 };
 use db::{
-    AudioMatchOverrideDto, HifiInstanceDto, LibraryDb, LibraryFolderDto, MediaVisualSettingsDto,
-    OnlineSettingsDto, PlaylistDto, SessionSnapshot, SmartPlaylistDto, TrackDto,
+    AudioMatchOverrideDto, DesktopSettingsDto, HifiInstanceDto, LibraryDb, LibraryFolderDto,
+    MediaVisualSettingsDto, OnlineSettingsDto, PlaylistDto, SessionSnapshot, SmartPlaylistDto,
+    TrackDto,
 };
 use error::Result;
 use health::{check_all_apis, ApiHealthItem, DebugLogEntry, DebugLogger};
+use integrations::SocialIntegrations;
 use lyrics::{LyricsDocument, LyricsWaterfall};
 use online::cache::DiskAudioCache;
 use online::hifi::{HifiClient, HifiTrackMatch};
@@ -41,6 +45,9 @@ pub struct ObPlayerCore {
     pub artwork: ArtworkResolver,
     pub video_decoder: Mutex<AnimatedCoverDecoder>,
     pub logger: DebugLogger,
+    pub social: SocialIntegrations,
+    #[cfg(target_os = "windows")]
+    pub win_shell: windows_native::WindowsShellHost,
 }
 
 impl ObPlayerCore {
@@ -81,6 +88,15 @@ impl ObPlayerCore {
             }
         }
 
+        let logger = DebugLogger::default();
+        let desktop_cfg = db.load_desktop_settings().unwrap_or_default();
+        #[cfg(target_os = "windows")]
+        let win_shell = windows_native::WindowsShellHost::start(
+            &engine,
+            &logger,
+            desktop_cfg.auto_pause_on_lock,
+        );
+
         Ok(Self {
             data_dir: dir,
             db: Mutex::new(db),
@@ -92,7 +108,10 @@ impl ObPlayerCore {
             lyrics: LyricsWaterfall::new(),
             artwork: ArtworkResolver::new(),
             video_decoder: Mutex::new(AnimatedCoverDecoder::new()),
-            logger: DebugLogger::default(),
+            logger,
+            social: SocialIntegrations::new(),
+            #[cfg(target_os = "windows")]
+            win_shell,
         })
     }
 
@@ -510,5 +529,145 @@ impl ObPlayerCore {
 
     pub fn clear_debug_logs(&self) {
         self.logger.clear();
+    }
+
+    // --- Milestone 4: Desktop Integrations, Scrobbling, File Opening ---
+    pub fn load_desktop_settings(&self) -> Result<DesktopSettingsDto> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.load_desktop_settings()
+    }
+
+    pub fn save_desktop_settings(&self, s: &DesktopSettingsDto) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.win_shell.set_auto_pause_on_lock(s.auto_pause_on_lock);
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = windows_native::set_start_with_windows(
+                    &exe.to_string_lossy(),
+                    s.start_with_windows,
+                );
+            }
+        }
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.save_desktop_settings(s)
+    }
+
+    pub fn notify_playback_status(&self, show_toast: bool) {
+        let st = self.engine.get_state();
+        let Some(ref tr) = st.current_track else {
+            return;
+        };
+        #[cfg(target_os = "windows")]
+        self.win_shell.update_now_playing_ui(
+            &tr.title,
+            &tr.artist,
+            &tr.album,
+            st.is_playing,
+            st.position_secs,
+            st.duration_secs,
+            show_toast,
+        );
+
+        let cfg = self.load_desktop_settings().unwrap_or_default();
+        self.social.update_now_playing(
+            &cfg,
+            &self.logger,
+            &tr.title,
+            &tr.artist,
+            &tr.album,
+            st.duration_secs,
+            st.is_playing,
+        );
+    }
+
+    pub fn scrobble_current(&self) {
+        let st = self.engine.get_state();
+        let Some(ref tr) = st.current_track else {
+            return;
+        };
+        let cfg = self.load_desktop_settings().unwrap_or_default();
+        self.social
+            .scrobble_track(&cfg, &self.logger, &tr.title, &tr.artist, &tr.album);
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = db.increment_play_count(tr.id);
+    }
+
+    pub fn rate_track(&self, track_id: i64, rating: i32) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.rate_track(track_id, rating)
+    }
+
+    pub fn open_local_files(&self, paths: &[String], enqueue_only: bool) -> Result<usize> {
+        let mut tracks = Vec::new();
+        {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            for p in paths {
+                let path = Path::new(p);
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if let Ok(mut dto) = scanner::extract_track_metadata(path, ext) {
+                    if let Ok(id) = db.upsert_track(&dto, 0) {
+                        dto.id = id;
+                    }
+                    tracks.push(QueuedTrack::from(&dto));
+                }
+            }
+        }
+        let count = tracks.len();
+        if count == 0 {
+            return Ok(0);
+        }
+        if enqueue_only {
+            for t in tracks {
+                self.engine.send(HostCommand::EnqueueEnd(t));
+            }
+        } else {
+            let first = tracks[0].clone();
+            self.engine.send(HostCommand::PlayTrack {
+                track: first,
+                queue: Some(tracks),
+                queue_index: Some(0),
+            });
+        }
+        Ok(count)
+    }
+
+    pub fn register_windows_associations(&self) -> std::result::Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            windows_native::register_file_associations(&exe.to_string_lossy())
+        }
+        #[cfg(not(target_os = "windows"))]
+        Ok(())
+    }
+
+    pub fn poll_native_events(&self) -> Vec<serde_json::Value> {
+        #[cfg(target_os = "windows")]
+        {
+            self.win_shell
+                .poll_events()
+                .into_iter()
+                .filter_map(|e| serde_json::to_value(e).ok())
+                .collect()
+        }
+        #[cfg(not(target_os = "windows"))]
+        Vec::new()
+    }
+
+    pub fn set_mini_player(&self, mini: bool) {
+        #[cfg(target_os = "windows")]
+        self.win_shell.set_mini_player_mode(mini);
+    }
+
+    pub fn hide_to_tray(&self) {
+        #[cfg(target_os = "windows")]
+        self.win_shell.hide_to_tray();
+    }
+
+    pub fn show_main_window(&self) {
+        #[cfg(target_os = "windows")]
+        self.win_shell.show_main_window();
     }
 }
