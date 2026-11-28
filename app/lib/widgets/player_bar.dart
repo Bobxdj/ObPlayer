@@ -2,7 +2,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../ffi/obplayer_ffi.dart';
 import '../theme/ob_tokens.dart';
+import 'liquid_glass_surface.dart';
 import 'spectrum_bar.dart';
+import 'spring_button.dart';
 
 class PlayerBar extends StatefulWidget {
   final ObPlayerBridge bridge;
@@ -47,14 +49,15 @@ class _PlayerBarState extends State<PlayerBar> {
     final track = widget.state.currentTrack;
     final tk = widget.tokens;
 
-    return Container(
-      height: 92,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-      decoration: BoxDecoration(
-        color: tk.bgElevated,
-        border: Border(top: BorderSide(color: tk.borderSubtle)),
-      ),
-      child: Row(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      child: LiquidGlassSurface(
+        tokens: tk,
+        telemetry: widget.bridge.telemetry,
+        borderRadius: 18,
+        height: 92,
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+        child: Row(
         children: [
           // Left: Cover art + Title/Artist + Audio Badge
           SizedBox(
@@ -130,21 +133,24 @@ class _PlayerBarState extends State<PlayerBar> {
                       tooltip: 'Previous',
                     ),
                     const SizedBox(width: 8),
-                    AnimatedScale(
-                      scale: widget.state.isPlaying ? 1.04 : 1.0,
-                      duration: const Duration(milliseconds: 160),
-                      curve: ObTokens.smoothCurve,
-                      child: FilledButton(
-                        style: FilledButton.styleFrom(
-                          shape: const CircleBorder(),
-                          padding: const EdgeInsets.all(12),
-                          backgroundColor: tk.accent,
-                          foregroundColor: Colors.white,
+                    SpringButton(
+                      reduceMotion: tk.reduceMotion,
+                      pressedScale: 0.90,
+                      hoverScale: 1.07,
+                      onPressed: () =>
+                          widget.bridge.sendCommand({'cmd': 'toggle_play_pause'}),
+                      child: Container(
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: tk.accent,
                         ),
-                        onPressed: () => widget.bridge.sendCommand({'cmd': 'toggle_play_pause'}),
                         child: Icon(
-                          widget.state.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                          widget.state.isPlaying
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
                           size: 22,
+                          color: Colors.white,
                         ),
                       ),
                     ),
@@ -236,6 +242,7 @@ class _PlayerBarState extends State<PlayerBar> {
             ),
           ),
         ],
+        ),
       ),
     );
   }

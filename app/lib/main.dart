@@ -6,6 +6,7 @@ import 'ffi/obplayer_ffi.dart';
 import 'screens/library_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/ob_tokens.dart';
+import 'widgets/ambient_backdrop.dart';
 import 'widgets/player_bar.dart';
 
 void main() {
@@ -21,7 +22,7 @@ class ObPlayerApp extends StatefulWidget {
 }
 
 class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStateMixin {
-  final ObTokens _tokens = const ObTokens();
+  ObTokens _tokens = const ObTokens();
   ObPlayerBridge? _bridge;
   String? _initError;
   PlaybackStateDto _state = PlaybackStateDto();
@@ -98,58 +99,70 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
               )
             : _bridge == null
                 ? const Center(child: CircularProgressIndicator())
-                : Column(
+                : Stack(
                     children: [
-                      if (_state.statusMessage != null)
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                          color: _tokens.accent.withValues(alpha: 0.2),
-                          child: Text(
-                            _state.statusMessage!,
-                            style: TextStyle(fontSize: 12, color: _tokens.textPrimary),
-                          ),
-                        ),
-                      Expanded(
-                        child: Row(
-                          children: [
-                            _Sidebar(
-                              tokens: _tokens,
-                              selectedIndex: _navIndex,
-                              onSelect: (i) => setState(() => _navIndex = i),
-                            ),
-                            Expanded(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 180),
-                                child: switch (_navIndex) {
-                                  0 => LibraryScreen(
-                                      key: const ValueKey('lib'),
-                                      bridge: _bridge!,
-                                      state: _state,
-                                      tokens: _tokens,
-                                    ),
-                                  1 => _QueueView(
-                                      key: const ValueKey('queue'),
-                                      bridge: _bridge!,
-                                      state: _state,
-                                      tokens: _tokens,
-                                    ),
-                                  _ => SettingsScreen(
-                                      key: const ValueKey('settings'),
-                                      bridge: _bridge!,
-                                      state: _state,
-                                      tokens: _tokens,
-                                    ),
-                                },
-                              ),
-                            ),
-                          ],
+                      Positioned.fill(
+                        child: AmbientBackdrop(
+                          telemetry: _bridge!.telemetry,
+                          tokens: _tokens,
                         ),
                       ),
-                      PlayerBar(
-                        bridge: _bridge!,
-                        state: _state,
-                        tokens: _tokens,
+                      Column(
+                        children: [
+                          if (_state.statusMessage != null)
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                              color: _tokens.accent.withValues(alpha: 0.2),
+                              child: Text(
+                                _state.statusMessage!,
+                                style: TextStyle(fontSize: 12, color: _tokens.textPrimary),
+                              ),
+                            ),
+                          Expanded(
+                            child: Row(
+                              children: [
+                                _Sidebar(
+                                  tokens: _tokens,
+                                  selectedIndex: _navIndex,
+                                  onSelect: (i) => setState(() => _navIndex = i),
+                                ),
+                                Expanded(
+                                  child: AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 180),
+                                    child: switch (_navIndex) {
+                                      0 => LibraryScreen(
+                                          key: const ValueKey('lib'),
+                                          bridge: _bridge!,
+                                          state: _state,
+                                          tokens: _tokens,
+                                        ),
+                                      1 => _QueueView(
+                                          key: const ValueKey('queue'),
+                                          bridge: _bridge!,
+                                          state: _state,
+                                          tokens: _tokens,
+                                        ),
+                                      _ => SettingsScreen(
+                                          key: const ValueKey('settings'),
+                                          bridge: _bridge!,
+                                          state: _state,
+                                          tokens: _tokens,
+                                          onTokensChanged: (next) =>
+                                              setState(() => _tokens = next),
+                                        ),
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PlayerBar(
+                            bridge: _bridge!,
+                            state: _state,
+                            tokens: _tokens,
+                          ),
+                        ],
                       ),
                     ],
                   ),

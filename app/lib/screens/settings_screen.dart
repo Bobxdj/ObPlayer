@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../ffi/obplayer_ffi.dart';
 import '../theme/ob_tokens.dart';
+import '../widgets/liquid_glass_surface.dart';
 
 const List<String> _bandLabels = [
   '31Hz', '62Hz', '125Hz', '250Hz', '500Hz',
@@ -11,12 +12,14 @@ class SettingsScreen extends StatefulWidget {
   final ObPlayerBridge bridge;
   final PlaybackStateDto state;
   final ObTokens tokens;
+  final ValueChanged<ObTokens>? onTokensChanged;
 
   const SettingsScreen({
     super.key,
     required this.bridge,
     required this.state,
     required this.tokens,
+    this.onTokensChanged,
   });
 
   @override
@@ -56,9 +59,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 18),
 
+          // Visual Surface Mode (Solid Dark | Frosted Blur | Liquid Glass)
+          _SectionCard(
+            tokens: tk,
+            telemetry: widget.bridge.telemetry,
+            title: 'Visual Surface & Effects',
+            child: Row(
+              children: [
+                const Text('Surface Mode: '),
+                const SizedBox(width: 12),
+                SegmentedButton<SurfaceMode>(
+                  segments: const [
+                    ButtonSegment(value: SurfaceMode.solidDark, label: Text('Solid Dark')),
+                    ButtonSegment(value: SurfaceMode.frostedBlur, label: Text('Frosted Blur')),
+                    ButtonSegment(value: SurfaceMode.liquidGlass, label: Text('Liquid Glass')),
+                  ],
+                  selected: {tk.surfaceMode},
+                  onSelectionChanged: (s) {
+                    widget.onTokensChanged?.call(tk.copyWith(surfaceMode: s.first));
+                  },
+                ),
+                const Spacer(),
+                Checkbox(
+                  value: tk.reduceEffects,
+                  onChanged: (v) {
+                    widget.onTokensChanged?.call(tk.copyWith(reduceEffects: v ?? false));
+                  },
+                ),
+                const Text('Reduce Effects'),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
           // Output Device & Mode
           _SectionCard(
             tokens: tk,
+            telemetry: widget.bridge.telemetry,
             title: 'Output Device & Bit-Perfect Mode',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -130,6 +167,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // ReplayGain & Crossfade
           _SectionCard(
             tokens: tk,
+            telemetry: widget.bridge.telemetry,
             title: 'ReplayGain & Smart Crossfade',
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -195,6 +233,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // 10-Band Parametric EQ
           _SectionCard(
             tokens: tk,
+            telemetry: widget.bridge.telemetry,
             title: '10-Band Parametric Equalizer ($activeDeviceName)',
             child: Column(
               children: [
@@ -297,25 +336,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
 class _SectionCard extends StatelessWidget {
   final ObTokens tokens;
+  final TelemetryNotifier? telemetry;
   final String title;
   final Widget child;
 
   const _SectionCard({
     required this.tokens,
+    this.telemetry,
     required this.title,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return LiquidGlassSurface(
+      tokens: tokens,
+      telemetry: telemetry,
       width: double.infinity,
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: tokens.bgElevated,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: tokens.borderSubtle),
-      ),
+      borderRadius: 14,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
