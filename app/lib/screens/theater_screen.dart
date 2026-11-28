@@ -139,7 +139,11 @@ class _TheaterScreenState extends State<TheaterScreen> {
       'spotify' => 'Spotify',
       _ => 'Local Files',
     };
-    final fmt = track.format.isNotEmpty ? track.format.toUpperCase() : 'AUDIO';
+    var fmt = track.format.trim().toUpperCase();
+    if (fmt.isEmpty && track.path.contains('.')) {
+      fmt = track.path.split('.').last.toUpperCase();
+    }
+    if (fmt.isEmpty) fmt = 'AUDIO';
     return '$fmt - $src';
   }
 
@@ -511,8 +515,9 @@ class _TheaterScreenState extends State<TheaterScreen> {
     MediaVisualSettingsDto vs,
     double viewportHeight,
   ) {
-    final maxArtSize = (viewportHeight - 360).clamp(220.0, 480.0);
+    final maxArtSize = (viewportHeight - 415).clamp(170.0, 440.0);
     return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Center(
@@ -537,7 +542,7 @@ class _TheaterScreenState extends State<TheaterScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 16),
 
         // Title / Artist / Album + Star / More pills
         Row(
@@ -608,7 +613,7 @@ class _TheaterScreenState extends State<TheaterScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 10),
 
         // 60Hz Timeline Seekbar + Elapsed / Format / Duration
         AnimatedBuilder(
@@ -676,7 +681,7 @@ class _TheaterScreenState extends State<TheaterScreen> {
             );
           },
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 6),
 
         // Transport Controls Row: Shuffle, Prev, Play/Pause, Next, Repeat
         Row(
@@ -722,7 +727,7 @@ class _TheaterScreenState extends State<TheaterScreen> {
             ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
 
         // Volume Bar
         Padding(

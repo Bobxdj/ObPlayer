@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'ffi/obplayer_ffi.dart';
+import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/playlists_screen.dart';
@@ -39,6 +40,8 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   MediaVisualSettingsDto _visualSettings = const MediaVisualSettingsDto();
   DesktopSettingsDto _desktopSettings = const DesktopSettingsDto();
   int _navIndex = 0;
+  final List<int> _backStack = [];
+  final List<int> _forwardStack = [];
   bool _miniPlayer = false;
   bool _theaterMode = false;
   String? _lastAccentPath;
@@ -193,6 +196,33 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
     }
   }
 
+  void _navigateTo(int idx) {
+    if (idx == _navIndex) return;
+    setState(() {
+      _theaterMode = false;
+      _backStack.add(_navIndex);
+      if (_backStack.length > 25) _backStack.removeAt(0);
+      _forwardStack.clear();
+      _navIndex = idx;
+    });
+  }
+
+  void _navigateBack() {
+    if (_backStack.isEmpty) return;
+    setState(() {
+      _forwardStack.add(_navIndex);
+      _navIndex = _backStack.removeLast();
+    });
+  }
+
+  void _navigateForward() {
+    if (_forwardStack.isEmpty) return;
+    setState(() {
+      _backStack.add(_navIndex);
+      _navIndex = _forwardStack.removeLast();
+    });
+  }
+
   void _toggleMiniPlayer() {
     final next = !_miniPlayer;
     if (next) _theaterMode = false;
@@ -290,6 +320,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                           onExit: _toggleTheaterMode,
                         )
                       : Scaffold(
+                          backgroundColor: const Color(0xFF1B1A1A),
                           body: _initError != null
                               ? Center(
                                   child: Padding(
@@ -301,12 +332,16 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                   ? const Center(child: CircularProgressIndicator())
                                   : Stack(
                                       children: [
-                                        Positioned.fill(
-                                          child: AmbientBackdrop(
-                                            telemetry: _bridge!.telemetry,
-                                            tokens: tk,
+                                        if (tk.surfaceMode != SurfaceMode.solidDark && !tk.reduceEffects)
+                                          Positioned.fill(
+                                            child: Opacity(
+                                              opacity: 0.32,
+                                              child: AmbientBackdrop(
+                                                telemetry: _bridge!.telemetry,
+                                                tokens: tk,
+                                              ),
+                                            ),
                                           ),
-                                        ),
                                         Column(
                                           children: [
                                             if (_state.statusMessage != null)
@@ -325,75 +360,99 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                               child: Row(
                                                 children: [
                                                   _Sidebar(
+                                                    bridge: _bridge!,
                                                     tokens: tk,
                                                     selectedIndex: _navIndex,
-                                                    onSelect: (i) => setState(() => _navIndex = i),
+                                                    onSelect: _navigateTo,
                                                     onOpenPalette: _openCommandPalette,
                                                     onToggleMini: _toggleMiniPlayer,
                                                     onHideToTray: () => _bridge?.hideToTray(),
                                                   ),
                                                   Expanded(
-                                                    child: AnimatedSwitcher(
-                                                      duration: const Duration(milliseconds: 180),
-                                                      child: switch (_navIndex) {
-                                                        0 => LibraryScreen(
-                                                            key: const ValueKey('lib'),
-                                                            bridge: _bridge!,
-                                                            state: _state,
-                                                            tokens: tk,
-                                                          ),
-                                                        1 => NowPlayingScreen(
-                                                            key: const ValueKey('now_playing'),
-                                                            bridge: _bridge!,
-                                                            state: _state,
-                                                            tokens: tk,
-                                                            visualSettings: _visualSettings,
-                                                            onVisualSettingsChanged: (next) {
-                                                              _bridge!.saveVisualSettings(next);
-                                                              setState(() {
-                                                                _visualSettings = next;
-                                                                _tokens = _tokens.copyWith(
-                                                                  reduceEffects: next.lowGpuMode,
-                                                                );
-                                                              });
+                                                    child: Column(
+                                                      children: [
+                                                        _TopToolbar(
+                                                          canBack: _backStack.isNotEmpty,
+                                                          canForward: _forwardStack.isNotEmpty,
+                                                          onBack: _navigateBack,
+                                                          onForward: _navigateForward,
+                                                          onOpenHistory: () => _navigateTo(5),
+                                                          onOpenSettings: () => _navigateTo(6),
+                                                        ),
+                                                        Expanded(
+                                                          child: AnimatedSwitcher(
+                                                            duration: const Duration(milliseconds: 180),
+                                                            child: switch (_navIndex) {
+                                                              0 => HomeScreen(
+                                                                  key: const ValueKey('home'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                  onOpenLibrary: () => _navigateTo(2),
+                                                                  onOpenPlaylists: () => _navigateTo(3),
+                                                                  onOpenNowPlaying: () => _navigateTo(1),
+                                                                ),
+                                                              1 => NowPlayingScreen(
+                                                                  key: const ValueKey('now_playing'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                  visualSettings: _visualSettings,
+                                                                  onVisualSettingsChanged: (next) {
+                                                                    _bridge!.saveVisualSettings(next);
+                                                                    setState(() {
+                                                                      _visualSettings = next;
+                                                                      _tokens = _tokens.copyWith(
+                                                                        reduceEffects: next.lowGpuMode,
+                                                                      );
+                                                                    });
+                                                                  },
+                                                                ),
+                                                              2 => LibraryScreen(
+                                                                  key: const ValueKey('lib'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                ),
+                                                              3 => PlaylistsScreen(
+                                                                  key: const ValueKey('playlists'),
+                                                                  bridge: _bridge!,
+                                                                  tokens: tk,
+                                                                ),
+                                                              4 => PodcastsScreen(
+                                                                  key: const ValueKey('podcasts'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                ),
+                                                              5 => _QueueView(
+                                                                  key: const ValueKey('queue'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                ),
+                                                              _ => SettingsScreen(
+                                                                  key: const ValueKey('settings'),
+                                                                  bridge: _bridge!,
+                                                                  state: _state,
+                                                                  tokens: tk,
+                                                                  onTokensChanged: (next) =>
+                                                                      setState(() => _tokens = next),
+                                                                  visualSettings: _visualSettings,
+                                                                  onVisualSettingsChanged: (next) {
+                                                                    _bridge!.saveVisualSettings(next);
+                                                                    setState(() {
+                                                                      _visualSettings = next;
+                                                                      _tokens = _tokens.copyWith(
+                                                                        reduceEffects: next.lowGpuMode,
+                                                                      );
+                                                                    });
+                                                                  },
+                                                                ),
                                                             },
                                                           ),
-                                                        2 => PlaylistsScreen(
-                                                            key: const ValueKey('playlists'),
-                                                            bridge: _bridge!,
-                                                            tokens: tk,
-                                                          ),
-                                                        3 => PodcastsScreen(
-                                                            key: const ValueKey('podcasts'),
-                                                            bridge: _bridge!,
-                                                            state: _state,
-                                                            tokens: tk,
-                                                          ),
-                                                        4 => _QueueView(
-                                                            key: const ValueKey('queue'),
-                                                            bridge: _bridge!,
-                                                            state: _state,
-                                                            tokens: tk,
-                                                          ),
-                                                        _ => SettingsScreen(
-                                                            key: const ValueKey('settings'),
-                                                            bridge: _bridge!,
-                                                            state: _state,
-                                                            tokens: tk,
-                                                            onTokensChanged: (next) =>
-                                                                setState(() => _tokens = next),
-                                                            visualSettings: _visualSettings,
-                                                            onVisualSettingsChanged: (next) {
-                                                              _bridge!.saveVisualSettings(next);
-                                                              setState(() {
-                                                                _visualSettings = next;
-                                                                _tokens = _tokens.copyWith(
-                                                                  reduceEffects: next.lowGpuMode,
-                                                                );
-                                                              });
-                                                            },
-                                                          ),
-                                                      },
+                                                        ),
+                                                      ],
                                                     ),
                                                   ),
                                                 ],
@@ -404,6 +463,8 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                               state: _state,
                                               tokens: tk,
                                               onOpenTheater: _toggleTheaterMode,
+                                              onOpenNowPlaying: () => _navigateTo(1),
+                                              onOpenQueue: () => _navigateTo(5),
                                             ),
                                           ],
                                         ),
@@ -418,7 +479,77 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   }
 }
 
+class _TopToolbar extends StatelessWidget {
+  final bool canBack;
+  final bool canForward;
+  final VoidCallback onBack;
+  final VoidCallback onForward;
+  final VoidCallback onOpenHistory;
+  final VoidCallback onOpenSettings;
+
+  const _TopToolbar({
+    required this.canBack,
+    required this.canForward,
+    required this.onBack,
+    required this.onForward,
+    required this.onOpenHistory,
+    required this.onOpenSettings,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 62,
+      padding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Row(
+        children: [
+          IconButton(
+            tooltip: 'Back',
+            icon: Icon(
+              Icons.chevron_left_rounded,
+              size: 24,
+              color: canBack ? const Color(0xFFE1DCDA) : const Color(0xFF5D5652),
+            ),
+            onPressed: canBack ? onBack : null,
+          ),
+          IconButton(
+            tooltip: 'Forward',
+            icon: Icon(
+              Icons.chevron_right_rounded,
+              size: 24,
+              color: canForward ? const Color(0xFFE1DCDA) : const Color(0xFF5D5652),
+            ),
+            onPressed: canForward ? onForward : null,
+          ),
+          const SizedBox(width: 14),
+          const Text(
+            'Your music. Your world.',
+            style: TextStyle(
+              fontSize: 13,
+              color: Color(0xFFAAA09B),
+              letterSpacing: -0.2,
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Queue & Listening History',
+            icon: const Icon(Icons.history_rounded, size: 21, color: Color(0xFFDED8D4)),
+            onPressed: onOpenHistory,
+          ),
+          const SizedBox(width: 6),
+          IconButton(
+            tooltip: 'Settings & Health',
+            icon: const Icon(Icons.tune_rounded, size: 21, color: Color(0xFFDED8D4)),
+            onPressed: onOpenSettings,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _Sidebar extends StatelessWidget {
+  final ObPlayerBridge bridge;
   final ObTokens tokens;
   final int selectedIndex;
   final ValueChanged<int> onSelect;
@@ -427,6 +558,7 @@ class _Sidebar extends StatelessWidget {
   final VoidCallback onHideToTray;
 
   const _Sidebar({
+    required this.bridge,
     required this.tokens,
     required this.selectedIndex,
     required this.onSelect,
@@ -437,121 +569,266 @@ class _Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final items = const [
-      (Icons.library_music_rounded, 'Library'),
-      (Icons.lyrics_rounded, 'Now Playing'),
-      (Icons.playlist_play_rounded, 'Playlists'),
-      (Icons.podcasts_rounded, 'Podcasts'),
-      (Icons.queue_music_rounded, 'Queue'),
-      (Icons.tune_rounded, 'Settings & Health'),
-    ];
+    final playlists = bridge.listPlaylists();
+
     return Container(
-      width: 215,
-      decoration: BoxDecoration(
-        color: tokens.bgElevated,
-        border: Border(right: BorderSide(color: tokens.borderSubtle)),
+      width: 230,
+      decoration: const BoxDecoration(
+        color: Color(0xFF252323),
+        border: Border(right: BorderSide(color: Color(0xFF3A3635))),
       ),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 18),
+      padding: const EdgeInsets.fromLTRB(12, 22, 12, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
             child: Row(
               children: [
-                Icon(Icons.graphic_eq_rounded, color: tokens.accent, size: 22),
-                const SizedBox(width: 8),
-                Text(
+                Icon(Icons.graphic_eq_rounded, color: tokens.textPrimary, size: 24),
+                const SizedBox(width: 10),
+                const Text(
                   'ObPlayer',
                   style: TextStyle(
-                    fontSize: 17,
+                    fontSize: 24,
                     fontWeight: FontWeight.w700,
-                    color: tokens.textPrimary,
+                    letterSpacing: -0.3,
+                    color: Color(0xFFF5F3F1),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 16),
           InkWell(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(7),
             onTap: onOpenPalette,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              height: 34,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
               decoration: BoxDecoration(
-                color: tokens.bgSurface,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: tokens.borderSubtle),
+                color: const Color(0xFF171616),
+                borderRadius: BorderRadius.circular(7),
               ),
-              child: Row(
+              child: const Row(
                 children: [
-                  Icon(Icons.search_rounded, size: 15, color: tokens.textSecondary),
-                  const SizedBox(width: 8),
+                  Icon(Icons.search_rounded, size: 17, color: Color(0xFFA8A19D)),
+                  SizedBox(width: 8),
                   Expanded(
-                    child: Text('Command...',
-                        style: TextStyle(fontSize: 12, color: tokens.textSecondary)),
+                    child: Text(
+                      'Search',
+                      style: TextStyle(fontSize: 13, color: Color(0xFFA8A19D)),
+                    ),
                   ),
-                  Text('Ctrl+K', style: TextStyle(fontSize: 10.5, color: tokens.textSecondary)),
+                  Text('Ctrl+K', style: TextStyle(fontSize: 10.5, color: Color(0xFF7B7470))),
                 ],
               ),
             ),
           ),
           const SizedBox(height: 14),
-          for (int i = 0; i < items.length; i++)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(8),
-                onTap: () => onSelect(i),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: selectedIndex == i
-                        ? tokens.accent.withValues(alpha: 0.16)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(8),
+
+          Expanded(
+            child: ListView(
+              children: [
+                _SidebarNavTile(
+                  icon: Icons.home_rounded,
+                  label: 'Home',
+                  selected: selectedIndex == 0,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(0),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.lyrics_rounded,
+                  label: 'Now Playing',
+                  selected: selectedIndex == 1,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(1),
+                ),
+                const SizedBox(height: 18),
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  child: Text(
+                    'Library',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFFA49B96),
+                    ),
                   ),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.history_rounded,
+                  label: 'Recently added',
+                  selected: false,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(2),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.person_outline_rounded,
+                  label: 'Artists',
+                  selected: false,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(2),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.album_outlined,
+                  label: 'Albums',
+                  selected: false,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(2),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.music_note_rounded,
+                  label: 'Songs',
+                  selected: selectedIndex == 2,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(2),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.podcasts_rounded,
+                  label: 'Podcasts',
+                  selected: selectedIndex == 4,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(4),
+                ),
+                _SidebarNavTile(
+                  icon: Icons.queue_music_rounded,
+                  label: 'Queue',
+                  selected: selectedIndex == 5,
+                  selectedColor: const Color(0xFF4D3033),
+                  onTap: () => onSelect(5),
+                ),
+                const SizedBox(height: 18),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   child: Row(
                     children: [
-                      Icon(
-                        items[i].$1,
-                        size: 19,
-                        color: selectedIndex == i ? tokens.accent : tokens.textSecondary,
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        items[i].$2,
+                      const Text(
+                        'Playlists',
                         style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: selectedIndex == i ? FontWeight.w600 : FontWeight.w400,
-                          color: selectedIndex == i ? tokens.textPrimary : tokens.textSecondary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFA49B96),
+                        ),
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () => onSelect(3),
+                        child: const Padding(
+                          padding: EdgeInsets.all(2),
+                          child: Icon(Icons.add_rounded, size: 16, color: Color(0xFFA49B96)),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
+                if (playlists.isEmpty)
+                  _SidebarNavTile(
+                    icon: Icons.playlist_play_rounded,
+                    label: 'All Playlists',
+                    selected: selectedIndex == 3,
+                    selectedColor: const Color(0xFF4D3033),
+                    onTap: () => onSelect(3),
+                  )
+                else
+                  for (final pl in playlists.take(5))
+                    _SidebarNavTile(
+                      icon: Icons.playlist_play_rounded,
+                      label: pl.name,
+                      selected: selectedIndex == 3,
+                      selectedColor: const Color(0xFF4D3033),
+                      onTap: () => onSelect(3),
+                    ),
+              ],
             ),
-          const Spacer(),
+          ),
+
+          const Divider(color: Color(0xFF3A3635), height: 14),
+          _SidebarNavTile(
+            icon: Icons.tune_rounded,
+            label: 'Settings',
+            selected: selectedIndex == 6,
+            selectedColor: const Color(0xFF4D3033),
+            onTap: () => onSelect(6),
+          ),
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
                 child: OutlinedButton.icon(
                   onPressed: onToggleMini,
-                  icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 15),
+                  icon: const Icon(Icons.picture_in_picture_alt_rounded, size: 14),
                   label: const Text('Mini', style: TextStyle(fontSize: 12)),
                 ),
               ),
               const SizedBox(width: 6),
               IconButton(
                 tooltip: 'Hide to System Tray',
-                icon: const Icon(Icons.visibility_off_rounded, size: 17),
+                icon: const Icon(Icons.visibility_off_rounded, size: 17, color: Color(0xFFA69B94)),
                 onPressed: onHideToTray,
               ),
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _SidebarNavTile extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final Color selectedColor;
+  final VoidCallback onTap;
+
+  const _SidebarNavTile({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.selectedColor,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(7),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: selected ? selectedColor : Colors.transparent,
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 19,
+                color: selected ? Colors.white : const Color(0xFFDED8D4),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected ? Colors.white : const Color(0xFFDED8D4),
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

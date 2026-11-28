@@ -59,12 +59,13 @@ class _CommandPaletteDialogState extends State<CommandPaletteDialog> {
       ('Toggle Theater Mode', Icons.theater_comedy_rounded, widget.onToggleTheater),
       ('Toggle Mini-Player', Icons.picture_in_picture_alt_rounded, widget.onToggleMiniPlayer),
       ('Toggle Low-GPU / Game Mode', Icons.speed_rounded, widget.onToggleLowGpu),
-      ('Go to Library', Icons.library_music_rounded, () => widget.onNavigateTab(0)),
+      ('Go to Home', Icons.home_rounded, () => widget.onNavigateTab(0)),
       ('Go to Now Playing & Lyrics', Icons.lyrics_rounded, () => widget.onNavigateTab(1)),
-      ('Go to Playlists', Icons.playlist_play_rounded, () => widget.onNavigateTab(2)),
-      ('Go to Podcasts & Audiobooks', Icons.podcasts_rounded, () => widget.onNavigateTab(3)),
-      ('Go to Queue', Icons.queue_music_rounded, () => widget.onNavigateTab(4)),
-      ('Go to Settings & Health', Icons.tune_rounded, () => widget.onNavigateTab(5)),
+      ('Go to Library', Icons.library_music_rounded, () => widget.onNavigateTab(2)),
+      ('Go to Playlists', Icons.playlist_play_rounded, () => widget.onNavigateTab(3)),
+      ('Go to Podcasts & Audiobooks', Icons.podcasts_rounded, () => widget.onNavigateTab(4)),
+      ('Go to Queue', Icons.queue_music_rounded, () => widget.onNavigateTab(5)),
+      ('Go to Settings & Health', Icons.tune_rounded, () => widget.onNavigateTab(6)),
     ].where((a) => q.isEmpty || a.$1.toLowerCase().contains(q)).toList();
 
     return Dialog(
