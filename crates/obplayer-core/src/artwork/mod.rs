@@ -1,9 +1,8 @@
 use crate::db::{CachedArtworkDto, LibraryDb};
 use crate::health::DebugLogger;
-use image::{ImageBuffer, ImageFormat, Rgba};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,7 +49,12 @@ impl ArtworkResolver {
             .get_cached_artwork(track_key)
             .ok()
             .flatten()
-            .filter(|c| c.apple_animated_url.is_some() || c.spotify_canvas_url.is_some());
+            .filter(|c| {
+                let u = c.apple_animated_url.as_deref().unwrap_or("");
+                (c.apple_animated_url.is_some() || c.spotify_canvas_url.is_some())
+                    && !u.contains("486x486")
+                    && !u.contains("2160x2160")
+            });
         let art = if let Some(c) = cached {
             c
         } else {
@@ -121,13 +125,13 @@ impl ArtworkResolver {
                         let static_url = json
                             .get("static")
                             .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        let compact_from_hls = json
+                            .map(upgrade_static_cover_url);
+                        let best_from_hls = json
                             .get("animated")
                             .or_else(|| json.get("animatedVertical"))
                             .and_then(|v| v.as_str())
-                            .and_then(|m3u8| resolve_compact_apple_mp4(&self.http, m3u8));
-                        let vid = compact_from_hls.or_else(|| {
+                            .and_then(|m3u8| resolve_best_apple_mp4(&self.http, m3u8));
+                        let vid = best_from_hls.or_else(|| {
                             json.get("videoUrl")
                                 .or_else(|| json.get("videoUrlVertical"))
                                 .or_else(|| json.get("animated"))
@@ -264,11 +268,6 @@ impl AnimatedCoverDecoder {
         let latest = Arc::clone(&self.latest_png);
 
         self.worker = Some(thread::spawn(move || {
-            let w: u32 = 480;
-            let h: u32 = 480;
-            let frame_bytes = (w * h * 4) as usize;
-            let mut buf = vec![0u8; frame_bytes];
-
             let input_source = if url_owned.starts_with("http://") || url_owned.starts_with("https://") {
                 download_cached_video(&url_owned, &stop)
                     .map(|p| p.to_string_lossy().into_owned())
@@ -282,16 +281,19 @@ impl AnimatedCoverDecoder {
                 cmd.args([
                     "-loglevel",
                     "quiet",
+                    "-re",
                     "-stream_loop",
                     "-1",
                     "-i",
                     &input_source,
                     "-vf",
-                    "scale=480:480:force_original_aspect_ratio=increase,crop=480:480,fps=24",
+                    "scale=1080:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1080,fps=24",
+                    "-c:v",
+                    "mjpeg",
+                    "-q:v",
+                    "2",
                     "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "rgba",
+                    "image2pipe",
                     "-",
                 ])
                 .stdout(Stdio::piped())
@@ -311,19 +313,33 @@ impl AnimatedCoverDecoder {
                     break;
                 };
 
+                let mut stream_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
+                let mut chunk = [0u8; 64 * 1024];
+
                 while !stop.load(Ordering::SeqCst) {
-                    if stdout.read_exact(&mut buf).is_err() {
-                        break;
-                    }
-                    if let Some(img) = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, buf.clone()) {
-                        let dyn_img = image::DynamicImage::ImageRgba8(img).into_rgb8();
-                        let mut out = Cursor::new(Vec::new());
-                        if dyn_img.write_to(&mut out, ImageFormat::Jpeg).is_ok() {
-                            *latest.lock().unwrap_or_else(|e| e.into_inner()) =
-                                Some(out.into_inner());
+                    let n = match stdout.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    stream_buf.extend_from_slice(&chunk[..n]);
+
+                    // Extract complete JPEG frames delimited by SOI (FF D8) .. EOI (FF D9).
+                    while let Some(soi) = find_marker(&stream_buf, [0xFF, 0xD8]) {
+                        if soi > 0 {
+                            stream_buf.drain(..soi);
+                        }
+                        if let Some(eoi_rel) = find_marker(&stream_buf[2..], [0xFF, 0xD9]) {
+                            let end = 2 + eoi_rel + 2;
+                            let frame = stream_buf[..end].to_vec();
+                            stream_buf.drain(..end);
+                            *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+                        } else {
+                            break;
                         }
                     }
-                    thread::sleep(Duration::from_millis(38));
+                    if stream_buf.len() > 8 * 1024 * 1024 {
+                        stream_buf.clear();
+                    }
                 }
 
                 let _ = child.kill();
@@ -356,50 +372,97 @@ impl Drop for AnimatedCoverDecoder {
     }
 }
 
-/// Resolves an Apple Music master `.m3u8` URL to a compact standalone `.mp4` variant
-/// (~1–4 MB, e.g. 486x486 or 768x768 AVC) instead of streaming a 60+ MB 4K MP4.
-fn resolve_compact_apple_mp4(http: &Client, master_m3u8_url: &str) -> Option<String> {
+/// Parses `#EXT-X-STREAM-INF` in an Apple Music master `.m3u8` and picks the highest
+/// resolution + highest bitrate variant (1080p+ preferred). If the top 4K variant exceeds
+/// ~22 MB (too heavy for smooth instant startup), steps down cleanly to the best 1080p/960p variant.
+fn resolve_best_apple_mp4(http: &Client, master_m3u8_url: &str) -> Option<String> {
     if !master_m3u8_url.contains(".m3u8") {
         return None;
     }
     let master_text = http.get(master_m3u8_url).send().ok()?.text().ok()?;
-    let mut best_url: Option<(i32, String)> = None;
+    let mut candidates: Vec<(u64, u64, String)> = Vec::new();
     let lines: Vec<&str> = master_text.lines().map(|l| l.trim()).collect();
     for (i, line) in lines.iter().enumerate() {
         if !line.starts_with("#EXT-X-STREAM-INF:") {
             continue;
         }
-        let is_avc = line.contains("avc1");
-        let score = if line.contains("RESOLUTION=486x486") && is_avc {
-            100
-        } else if line.contains("RESOLUTION=768x768") && is_avc {
-            90
-        } else if (line.contains("RESOLUTION=456x456") || line.contains("RESOLUTION=408x408")) && is_avc {
-            80
-        } else if is_avc {
-            50
-        } else {
-            10
-        };
-        if let Some(next_uri) = lines.get(i + 1).copied().filter(|u| !u.is_empty() && !u.starts_with('#')) {
-            if best_url.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                best_url = Some((score, resolve_relative_url(master_m3u8_url, next_uri)));
+        let mut width: u64 = 0;
+        let mut height: u64 = 0;
+        let mut bw: u64 = 0;
+        for part in line.split(',') {
+            if let Some(res) = part.strip_prefix("RESOLUTION=") {
+                if let Some((w_s, h_s)) = res.split_once('x') {
+                    width = w_s.parse().unwrap_or(0);
+                    height = h_s.parse().unwrap_or(0);
+                }
+            } else if let Some(b_s) = part.strip_prefix("BANDWIDTH=") {
+                bw = b_s.parse().unwrap_or(0);
             }
         }
+        let max_dim = width.max(height);
+        let is_avc = if line.contains("avc1") { 1u64 } else { 0u64 };
+        let score = (max_dim << 34) | (is_avc << 32) | (bw & 0xFFFF_FFFF);
+        if let Some(next_uri) = lines
+            .get(i + 1)
+            .copied()
+            .filter(|u| !u.is_empty() && !u.starts_with('#'))
+        {
+            candidates.push((score, max_dim, resolve_relative_url(master_m3u8_url, next_uri)));
+        }
     }
-    let (_, variant_url) = best_url?;
-    let variant_text = http.get(&variant_url).send().ok()?.text().ok()?;
-    for line in variant_text.lines().map(|l| l.trim()) {
-        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
-            if let Some(rel) = rest.split('"').next() {
-                return Some(resolve_relative_url(&variant_url, rel));
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let mut fallback_mp4: Option<String> = None;
+    for (_, max_dim, variant_url) in candidates {
+        // Avoid tiny preview/thumbnail variants when checking fallback
+        if max_dim > 0 && max_dim < 720 && fallback_mp4.is_some() {
+            break;
+        }
+        let Ok(resp) = http.get(&variant_url).send() else { continue };
+        let Ok(variant_text) = resp.text() else { continue };
+        let mut mp4_url: Option<String> = None;
+        for line in variant_text.lines().map(|l| l.trim()) {
+            if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+                if let Some(rel) = rest.split('"').next() {
+                    mp4_url = Some(resolve_relative_url(&variant_url, rel));
+                    break;
+                }
+            }
+            if !line.is_empty() && !line.starts_with('#') && line.contains(".mp4") {
+                mp4_url = Some(resolve_relative_url(&variant_url, line));
+                break;
             }
         }
-        if !line.is_empty() && !line.starts_with('#') && line.contains(".mp4") {
-            return Some(resolve_relative_url(&variant_url, line));
+        let Some(mp4) = mp4_url else { continue };
+        if fallback_mp4.is_none() {
+            fallback_mp4 = Some(mp4.clone());
+        }
+        // Step down from >20 MB variants (e.g., 62 MB 4K) to crisp 1080p MP4 (~10-18 MB)
+        if let Ok(head) = http.head(&mp4).send() {
+            let len = head
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(0);
+            if len == 0 || len <= 20 * 1024 * 1024 {
+                return Some(mp4);
+            }
+        } else if max_dim <= 1080 {
+            return Some(mp4);
         }
     }
-    None
+    fallback_mp4
+}
+
+fn upgrade_static_cover_url(url: &str) -> String {
+    url.replace("1200x1200bb.", "2400x2400bb.")
+        .replace("1000x1000bb.", "2400x2400bb.")
+        .replace("600x600bb.", "2400x2400bb.")
+}
+
+fn find_marker(haystack: &[u8], marker: [u8; 2]) -> Option<usize> {
+    haystack.windows(2).position(|w| w == marker)
 }
 
 fn resolve_relative_url(base_url: &str, uri: &str) -> String {
@@ -429,7 +492,7 @@ fn download_cached_video(url: &str, stop: &AtomicBool) -> Option<std::path::Path
         }
     }
     let client = Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(45))
         .user_agent("ObPlayer/0.3")
         .build()
         .ok()?;
