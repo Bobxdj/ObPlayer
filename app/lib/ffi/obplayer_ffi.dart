@@ -954,6 +954,10 @@ class _FfiWorker {
                 msg.op == 'search_hifi' ||
                 msg.op == 'search_ytm' ||
                 msg.op == 'download_flac' ||
+                msg.op == 'fetch_lyrics' ||
+                msg.op == 'resolve_artwork' ||
+                msg.op == 'auto_tag' ||
+                msg.op == 'organize_track' ||
                 msg.op == 'spotify_import_url') {
               final argPtr = (msg.args['arg'] as String).toNativeUtf8();
               Pointer<Utf8> resPtr = nullptr;

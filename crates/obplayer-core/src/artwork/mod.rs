@@ -118,17 +118,23 @@ impl ArtworkResolver {
             if let Ok(resp) = self.http.get(&url).send() {
                 if resp.status().is_success() {
                     if let Ok(json) = resp.json::<serde_json::Value>() {
-                        let vid = json
-                            .get("videoUrl")
-                            .or_else(|| json.get("videoUrlVertical"))
-                            .or_else(|| json.get("animated"))
-                            .or_else(|| json.get("animatedUrl"))
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
                         let static_url = json
                             .get("static")
                             .and_then(|v| v.as_str())
                             .map(|s| s.to_string());
+                        let compact_from_hls = json
+                            .get("animated")
+                            .or_else(|| json.get("animatedVertical"))
+                            .and_then(|v| v.as_str())
+                            .and_then(|m3u8| resolve_compact_apple_mp4(&self.http, m3u8));
+                        let vid = compact_from_hls.or_else(|| {
+                            json.get("videoUrl")
+                                .or_else(|| json.get("videoUrlVertical"))
+                                .or_else(|| json.get("animated"))
+                                .or_else(|| json.get("animatedUrl"))
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        });
                         if vid.is_some() {
                             logger.log("INFO", "artwork", format!("Found Apple animated cover for '{title}'"));
                             return (vid, static_url);
@@ -263,27 +269,39 @@ impl AnimatedCoverDecoder {
             let frame_bytes = (w * h * 4) as usize;
             let mut buf = vec![0u8; frame_bytes];
 
+            let input_source = if url_owned.starts_with("http://") || url_owned.starts_with("https://") {
+                download_cached_video(&url_owned, &stop)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| url_owned.clone())
+            } else {
+                url_owned.clone()
+            };
+
             while !stop.load(Ordering::SeqCst) {
-                let mut child: Child = match Command::new("ffmpeg")
-                    .args([
-                        "-loglevel",
-                        "quiet",
-                        "-stream_loop",
-                        "-1",
-                        "-i",
-                        &url_owned,
-                        "-vf",
-                        "scale=480:480:force_original_aspect_ratio=increase,crop=480:480,fps=24",
-                        "-f",
-                        "rawvideo",
-                        "-pix_fmt",
-                        "rgba",
-                        "-",
-                    ])
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .spawn()
+                let mut cmd = Command::new("ffmpeg");
+                cmd.args([
+                    "-loglevel",
+                    "quiet",
+                    "-stream_loop",
+                    "-1",
+                    "-i",
+                    &input_source,
+                    "-vf",
+                    "scale=480:480:force_original_aspect_ratio=increase,crop=480:480,fps=24",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgba",
+                    "-",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+                #[cfg(target_os = "windows")]
                 {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x08000000);
+                }
+                let mut child: Child = match cmd.spawn() {
                     Ok(c) => c,
                     Err(_) => break,
                 };
@@ -336,4 +354,115 @@ impl Drop for AnimatedCoverDecoder {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Resolves an Apple Music master `.m3u8` URL to a compact standalone `.mp4` variant
+/// (~1–4 MB, e.g. 486x486 or 768x768 AVC) instead of streaming a 60+ MB 4K MP4.
+fn resolve_compact_apple_mp4(http: &Client, master_m3u8_url: &str) -> Option<String> {
+    if !master_m3u8_url.contains(".m3u8") {
+        return None;
+    }
+    let master_text = http.get(master_m3u8_url).send().ok()?.text().ok()?;
+    let mut best_url: Option<(i32, String)> = None;
+    let lines: Vec<&str> = master_text.lines().map(|l| l.trim()).collect();
+    for (i, line) in lines.iter().enumerate() {
+        if !line.starts_with("#EXT-X-STREAM-INF:") {
+            continue;
+        }
+        let is_avc = line.contains("avc1");
+        let score = if line.contains("RESOLUTION=486x486") && is_avc {
+            100
+        } else if line.contains("RESOLUTION=768x768") && is_avc {
+            90
+        } else if (line.contains("RESOLUTION=456x456") || line.contains("RESOLUTION=408x408")) && is_avc {
+            80
+        } else if is_avc {
+            50
+        } else {
+            10
+        };
+        if let Some(next_uri) = lines.get(i + 1).copied().filter(|u| !u.is_empty() && !u.starts_with('#')) {
+            if best_url.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+                best_url = Some((score, resolve_relative_url(master_m3u8_url, next_uri)));
+            }
+        }
+    }
+    let (_, variant_url) = best_url?;
+    let variant_text = http.get(&variant_url).send().ok()?.text().ok()?;
+    for line in variant_text.lines().map(|l| l.trim()) {
+        if let Some(rest) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+            if let Some(rel) = rest.split('"').next() {
+                return Some(resolve_relative_url(&variant_url, rel));
+            }
+        }
+        if !line.is_empty() && !line.starts_with('#') && line.contains(".mp4") {
+            return Some(resolve_relative_url(&variant_url, line));
+        }
+    }
+    None
+}
+
+fn resolve_relative_url(base_url: &str, uri: &str) -> String {
+    if uri.starts_with("http://") || uri.starts_with("https://") {
+        return uri.to_string();
+    }
+    match base_url.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{}", uri.trim_start_matches('/')),
+        None => uri.to_string(),
+    }
+}
+
+/// Downloads an animated cover `.mp4` once into `%TEMP%/obplayer_anim_cache` so
+/// ffmpeg's `-stream_loop -1` reads a local seekable file with instant startup.
+fn download_cached_video(url: &str, stop: &AtomicBool) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("obplayer_anim_cache");
+    let _ = std::fs::create_dir_all(&dir);
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in url.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let final_path = dir.join(format!("{hash:016x}.mp4"));
+    if let Ok(meta) = std::fs::metadata(&final_path) {
+        if meta.len() > 16_384 {
+            return Some(final_path);
+        }
+    }
+    let client = Client::builder()
+        .timeout(Duration::from_secs(20))
+        .user_agent("ObPlayer/0.3")
+        .build()
+        .ok()?;
+    let mut resp = client.get(url).send().ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let part_path = dir.join(format!("{hash:016x}.part"));
+    let mut file = std::fs::File::create(&part_path).ok()?;
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            drop(file);
+            let _ = std::fs::remove_file(&part_path);
+            return None;
+        }
+        match resp.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if std::io::Write::write_all(&mut file, &chunk[..n]).is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&part_path);
+                    return None;
+                }
+            }
+            Err(_) => {
+                drop(file);
+                let _ = std::fs::remove_file(&part_path);
+                return None;
+            }
+        }
+    }
+    drop(file);
+    let _ = std::fs::rename(&part_path, &final_path);
+    Some(final_path)
 }
