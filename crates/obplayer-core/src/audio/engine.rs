@@ -186,8 +186,14 @@ impl Drop for AudioEngineHandle {
     }
 }
 
+enum OutputStreamBackend {
+    Cpal(#[allow(dead_code)] Stream),
+    #[cfg(target_os = "windows")]
+    WasapiExclusive(#[allow(dead_code)] super::wasapi_exclusive::WasapiExclusiveStream),
+}
+
 struct ActiveStream {
-    _stream: Stream,
+    _backend: OutputStreamBackend,
     producer: HeapProd<f32>,
     sample_rate: u32,
     channels: usize,
@@ -703,9 +709,59 @@ impl AudioHost {
         let stream_sr = config.sample_rate.0;
         let stream_ch = config.channels as usize;
 
-        // ~1.5 seconds lock-free ring buffer
-        let rb_cap = (stream_sr as usize * stream_ch * 3) / 2;
-        let rb = HeapRb::<f32>::new(rb_cap.max(16384));
+        #[cfg(target_os = "windows")]
+        if mode == OutputMode::WasapiExclusive {
+            let rb_cap = (stream_sr as usize * stream_ch * 3) / 2;
+            let rb = HeapRb::<f32>::new(rb_cap.max(16384));
+            let (producer, consumer) = rb.split();
+            let consumed_frames = Arc::new(AtomicU64::new(0));
+            let gain_bits = Arc::new(AtomicU32::new(0.85_f32.to_bits()));
+            let device_error = Arc::new(AtomicBool::new(false));
+            let playing_flag = Arc::new(AtomicBool::new(false));
+            match super::wasapi_exclusive::spawn_wasapi_exclusive(
+                selected_dev.clone(),
+                desired_sr,
+                desired_ch.min(2),
+                consumer,
+                Arc::clone(&consumed_frames),
+                Arc::clone(&gain_bits),
+                Arc::clone(&device_error),
+                Arc::clone(&playing_flag),
+            ) {
+                Ok(ex_stream) => {
+                    self.stream = Some(ActiveStream {
+                        _backend: OutputStreamBackend::WasapiExclusive(ex_stream),
+                        producer,
+                        sample_rate: desired_sr,
+                        channels: desired_ch.min(2),
+                        consumed_frames,
+                        gain_bits,
+                        device_error,
+                        playing_flag,
+                    });
+                    self.update_output_gain();
+                    return Ok(());
+                }
+                Err(e) => {
+                    self.set_status(Some(format!(
+                        "WASAPI Exclusive fallback to Shared: {e}"
+                    )));
+                    let def = device
+                        .default_output_config()
+                        .map_err(|er| ObError::AudioDevice(format!("Fallback config: {er}")))?;
+                    let fb_cfg = def.config();
+                    return self.start_cpal_stream(&device, &fb_cfg);
+                }
+            }
+        }
+
+        self.start_cpal_stream(&device, &config)
+    }
+
+    fn start_cpal_stream(&mut self, device: &Device, config: &StreamConfig) -> Result<()> {
+        let sr = config.sample_rate.0;
+        let ch = config.channels as usize;
+        let rb = HeapRb::<f32>::new(((sr as usize * ch * 3) / 2).max(16384));
         let (producer, mut consumer) = rb.split();
 
         let consumed_frames = Arc::new(AtomicU64::new(0));
@@ -720,7 +776,7 @@ impl AudioHost {
 
         let stream = device
             .build_output_stream(
-                &config,
+                config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
                     if !c_play.load(Ordering::Relaxed) {
                         data.fill(0.0);
@@ -734,37 +790,24 @@ impl AudioHost {
                     if popped < data.len() {
                         data[popped..].fill(0.0);
                     }
-                    c_frames.fetch_add((popped / stream_ch) as u64, Ordering::Relaxed);
+                    c_frames.fetch_add((popped / ch) as u64, Ordering::Relaxed);
                 },
                 move |_err| {
                     c_err.store(true, Ordering::SeqCst);
                 },
                 None,
             )
-            .or_else(|_| {
-                // Fallback to device default config if custom exclusive config wasn't supported
-                let def = device
-                    .default_output_config()
-                    .map_err(|e| ObError::AudioDevice(format!("Fallback config failed: {e}")))?;
-                let fb_cfg = def.config();
-                let fb_ch = fb_cfg.channels as usize;
-                let rb2 = HeapRb::<f32>::new(rb_cap.max(16384));
-                let (_p2, mut _c2) = rb2.split();
-                Err::<Stream, ObError>(ObError::AudioDevice(format!(
-                    "Device does not support {} Hz / {} ch directly (fallback {} Hz)",
-                    desired_sr, desired_ch, fb_ch
-                )))
-            })?;
+            .map_err(|e| ObError::AudioDevice(format!("Output stream failed: {e}")))?;
 
         stream
             .play()
             .map_err(|e| ObError::AudioDevice(format!("Stream play failed: {e}")))?;
 
         self.stream = Some(ActiveStream {
-            _stream: stream,
+            _backend: OutputStreamBackend::Cpal(stream),
             producer,
-            sample_rate: stream_sr,
-            channels: stream_ch,
+            sample_rate: sr,
+            channels: ch,
             consumed_frames,
             gain_bits,
             device_error,

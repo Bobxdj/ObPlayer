@@ -100,6 +100,31 @@ impl YtMusicClient {
         Ok(out)
     }
 
+    /// Browse YouTube Music Home / Recommendations feed (`FEmusic_home`).
+    pub fn fetch_home_feed(&self) -> Result<Vec<YtTrackMatch>> {
+        let body = serde_json::json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB_REMIX",
+                    "clientVersion": "1.20240918.01.00",
+                    "hl": "en",
+                    "gl": "US"
+                }
+            },
+            "browseId": "FEmusic_home"
+        });
+        let resp = self
+            .http
+            .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .json(&body)
+            .send()
+            .map_err(|e| ObError::Io(std::io::Error::other(e.to_string())))?;
+        let json: serde_json::Value = resp
+            .json()
+            .map_err(|e| ObError::Io(std::io::Error::other(e.to_string())))?;
+        Ok(extract_ytm_search_results(&json))
+    }
+
     /// Resolve an audio stream URL via InnerTube ANDROID_MUSIC player endpoint, with optional yt-dlp fallback.
     pub fn resolve_audio_stream(&self, video_id: &str) -> Result<(String, String)> {
         let body = serde_json::json!({

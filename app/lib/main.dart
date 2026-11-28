@@ -7,6 +7,7 @@ import 'ffi/obplayer_ffi.dart';
 import 'screens/library_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/playlists_screen.dart';
+import 'screens/podcasts_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/theater_screen.dart';
 import 'theme/accent_extractor.dart';
@@ -177,6 +178,9 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         (st.positionSecs >= st.durationSecs * 0.5 || st.positionSecs >= 240)) {
       _scrobbledCurrent = true;
       _bridge?.scrobbleCurrent();
+    }
+    if (st.isPlaying && cur.isPodcast && st.positionSecs > 5) {
+      _bridge?.updatePodcastResume(cur.id, st.positionSecs);
     }
   }
 
@@ -357,7 +361,13 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                                             bridge: _bridge!,
                                                             tokens: tk,
                                                           ),
-                                                        3 => _QueueView(
+                                                        3 => PodcastsScreen(
+                                                            key: const ValueKey('podcasts'),
+                                                            bridge: _bridge!,
+                                                            state: _state,
+                                                            tokens: tk,
+                                                          ),
+                                                        4 => _QueueView(
                                                             key: const ValueKey('queue'),
                                                             bridge: _bridge!,
                                                             state: _state,
@@ -429,6 +439,7 @@ class _Sidebar extends StatelessWidget {
       (Icons.library_music_rounded, 'Library'),
       (Icons.lyrics_rounded, 'Now Playing'),
       (Icons.playlist_play_rounded, 'Playlists'),
+      (Icons.podcasts_rounded, 'Podcasts'),
       (Icons.queue_music_rounded, 'Queue'),
       (Icons.tune_rounded, 'Settings & Health'),
     ];

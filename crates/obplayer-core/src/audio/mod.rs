@@ -2,6 +2,7 @@ pub mod decoder;
 pub mod engine;
 pub mod eq;
 pub mod fft;
+pub mod wasapi_exclusive;
 
 use serde::{Deserialize, Serialize};
 

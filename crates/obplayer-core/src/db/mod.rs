@@ -642,6 +642,22 @@ impl LibraryDb {
         Ok(())
     }
 
+    pub fn set_track_podcast(&self, track_id: i64, is_podcast: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET is_podcast = ?1 WHERE id = ?2",
+            params![if is_podcast { 1 } else { 0 }, track_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_track_path(&self, old_path: &str, new_path: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tracks SET path = ?1 WHERE path = ?2",
+            params![new_path, old_path],
+        )?;
+        Ok(())
+    }
+
     // --- HiFi API Instances ---
     pub fn list_hifi_instances(&self) -> Result<Vec<HifiInstanceDto>> {
         let mut stmt = self

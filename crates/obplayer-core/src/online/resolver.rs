@@ -234,3 +234,32 @@ pub fn fetch_deezer_metadata(artist: &str, title: &str) -> Option<(String, Strin
     let bpm = item.get("bpm").and_then(|b| b.as_f64()).unwrap_or(0.0);
     Some((album, format!("{bpm:.0}"), cover))
 }
+
+/// Fetch missing album / release-date / Cover Art Archive cover via MusicBrainz API.
+pub fn fetch_musicbrainz_metadata(
+    artist: &str,
+    title: &str,
+) -> Option<(String, Option<u32>, Option<String>)> {
+    let http = Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("ObPlayer/1.0 (https://github.com/Bobxdj/ObPlayer)")
+        .build()
+        .ok()?;
+    let raw_q = format!("recording:\"{title}\" AND artist:\"{artist}\"");
+    let url = format!(
+        "https://musicbrainz.org/ws/2/recording/?query={}&limit=1&fmt=json",
+        urlencoding::encode(&raw_q)
+    );
+    let json: serde_json::Value = http.get(&url).send().ok()?.json().ok()?;
+    let rec = json.get("recordings")?.get(0)?;
+    let rel = rec.get("releases")?.get(0)?;
+    let album = rel.get("title")?.as_str()?.to_string();
+    let year = rel
+        .get("date")
+        .and_then(|d| d.as_str())
+        .and_then(|d| d.get(0..4))
+        .and_then(|y| y.parse::<u32>().ok());
+    let rel_id = rel.get("id").and_then(|v| v.as_str());
+    let cover = rel_id.map(|id| format!("https://coverartarchive.org/release/{id}/front-500"));
+    Some((album, year, cover))
+}

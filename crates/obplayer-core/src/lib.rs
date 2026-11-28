@@ -284,7 +284,92 @@ impl ObPlayerCore {
             }
             return Ok(Some((album, bpm)));
         }
+        if let Some((album, year, _cover)) = online::resolver::fetch_musicbrainz_metadata(artist, title) {
+            let _ = scanner::write_track_tags(Path::new(path), title, artist, &album, "", year, None);
+            if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+                if let Ok(dto) = scanner::extract_track_metadata(Path::new(path), ext) {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = db.upsert_track(&dto, 0);
+                }
+            }
+            return Ok(Some((album, year.map(|y| y.to_string()).unwrap_or_default())));
+        }
         Ok(None)
+    }
+
+    pub fn organize_track(
+        &self,
+        old_path: &str,
+        base_dir: &str,
+        artist: &str,
+        album: &str,
+        track_number: Option<u32>,
+        title: &str,
+    ) -> Result<String> {
+        let new_path = scanner::organize_track_file(
+            Path::new(old_path),
+            Path::new(base_dir),
+            artist,
+            album,
+            track_number,
+            title,
+        )?;
+        let new_str = new_path.to_string_lossy().to_string();
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.update_track_path(old_path, &new_str)?;
+        Ok(new_str)
+    }
+
+    pub fn set_track_podcast(&self, track_id: i64, is_podcast: bool) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.set_track_podcast(track_id, is_podcast)
+    }
+
+    pub fn import_ytm_home_to_library(&self) -> Result<usize> {
+        let items = self.ytm.fetch_home_feed()?;
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = 0usize;
+        for m in items {
+            let dto = TrackDto {
+                id: 0,
+                path: format!("ytm://{}", m.video_id),
+                title: m.title,
+                artist: m.artist.clone(),
+                album: m.album,
+                album_artist: m.artist,
+                genre: String::new(),
+                year: None,
+                track_number: None,
+                disc_number: None,
+                duration_secs: m.duration_secs,
+                sample_rate: None,
+                bit_depth: None,
+                bitrate_kbps: None,
+                format: "OPUS".into(),
+                replay_gain: audio::ReplayGainInfo {
+                    track_gain_db: None,
+                    album_gain_db: None,
+                    track_peak: None,
+                    album_peak: None,
+                },
+                play_count: 0,
+                rating: 0,
+                source: "ytmusic".into(),
+                source_id: Some(m.video_id.clone()),
+                isrc: None,
+                spotify_uri: None,
+                yt_video_id: Some(m.video_id),
+                cover_url: m.thumbnail_url,
+                bpm: None,
+                is_podcast: false,
+                resume_secs: 0.0,
+                cached_locally: false,
+            };
+            if db.upsert_track(&dto, 0).is_ok() {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     pub fn update_podcast_resume(&self, track_id: i64, secs: f64) -> Result<()> {
@@ -756,5 +841,65 @@ impl ObPlayerCore {
     pub fn show_main_window(&self) {
         #[cfg(target_os = "windows")]
         self.win_shell.show_main_window();
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_test_wav(path: &Path) {
+        let sr: u32 = 44100;
+        let ch: u16 = 2;
+        let samples: u32 = 4410; // 0.1s
+        let data_bytes = samples * ch as u32 * 2;
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(b"RIFF").unwrap();
+        f.write_all(&(36 + data_bytes).to_le_bytes()).unwrap();
+        f.write_all(b"WAVEfmt ").unwrap();
+        f.write_all(&16u32.to_le_bytes()).unwrap();
+        f.write_all(&1u16.to_le_bytes()).unwrap();
+        f.write_all(&ch.to_le_bytes()).unwrap();
+        f.write_all(&sr.to_le_bytes()).unwrap();
+        f.write_all(&(sr * ch as u32 * 2).to_le_bytes()).unwrap();
+        f.write_all(&(ch * 2).to_le_bytes()).unwrap();
+        f.write_all(&16u16.to_le_bytes()).unwrap();
+        f.write_all(b"data").unwrap();
+        f.write_all(&data_bytes.to_le_bytes()).unwrap();
+        let silence = vec![0u8; data_bytes as usize];
+        f.write_all(&silence).unwrap();
+    }
+
+    #[test]
+    fn e2e_core_scan_decode_and_telemetry_smoke() {
+        let base = std::env::temp_dir().join("obplayer_e2e_smoke");
+        let _ = std::fs::remove_dir_all(&base);
+        let music_dir = base.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let wav_path = music_dir.join("tone.wav");
+        write_test_wav(&wav_path);
+
+        // Verify AudioDecoder decodes generated WAV
+        let mut dec = audio::decoder::AudioDecoder::open(&wav_path).unwrap();
+        assert_eq!(dec.sample_rate, 44100);
+        let mut buf = Vec::new();
+        assert!(dec.next_packet(&mut buf).unwrap());
+        assert!(!buf.is_empty());
+
+        // Verify ObPlayerCore scan, query, telemetry, and session save
+        let core = ObPlayerCore::init(Some(base.join("data"))).unwrap();
+        let rep = core.scan_folder(&music_dir.to_string_lossy()).unwrap();
+        assert_eq!(rep.updated_tracks, 1);
+        let tracks = core.query_tracks("tone", 10, 0).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].format, "WAV");
+
+        let mut tel = [0.0_f32; TELEMETRY_LEN];
+        core.poll_telemetry(&mut tel);
+        core.save_session_now().unwrap();
+        drop(core);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

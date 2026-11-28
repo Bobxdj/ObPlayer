@@ -211,6 +211,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _busy = true;
+                      _status = 'Syncing YouTube Music Home Feed...';
+                    });
+                    final count = await widget.bridge.importYtmHome();
+                    await _refresh();
+                    if (mounted) {
+                      setState(() {
+                        _busy = false;
+                        _status = 'Imported $count YTM Home recommendations';
+                      });
+                    }
+                  },
+                  icon: const Icon(Icons.explore_rounded, size: 17),
+                  label: const Text('Sync YouTube Music Home Recommendations'),
+                ),
               ],
             ),
           ),
@@ -359,6 +379,87 @@ class _LibraryScreenState extends State<LibraryScreen> {
             ? 'Download failed: ${res['error']}'
             : 'Saved FLAC to ${res['path']}';
       });
+    }
+  }
+
+  Future<void> _openTagEditorDialog(TrackDto track) async {
+    final titleCtrl = TextEditingController(text: track.title);
+    final artistCtrl = TextEditingController(text: track.artist);
+    final albumCtrl = TextEditingController(text: track.album);
+    final genreCtrl = TextEditingController(text: track.genre);
+    final yearCtrl = TextEditingController(text: track.year?.toString() ?? '');
+    final numCtrl = TextEditingController(text: track.trackNumber?.toString() ?? '');
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Edit Tags: ${track.title}'),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(controller: titleCtrl, decoration: const InputDecoration(labelText: 'Title')),
+              TextField(controller: artistCtrl, decoration: const InputDecoration(labelText: 'Artist')),
+              TextField(controller: albumCtrl, decoration: const InputDecoration(labelText: 'Album')),
+              TextField(controller: genreCtrl, decoration: const InputDecoration(labelText: 'Genre')),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: yearCtrl,
+                      decoration: const InputDecoration(labelText: 'Year'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextField(
+                      controller: numCtrl,
+                      decoration: const InputDecoration(labelText: 'Track #'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          OutlinedButton(
+            onPressed: () async {
+              Navigator.pop(ctx, false);
+              final baseDir = widget.bridge.pickFolder();
+              if (baseDir == null) return;
+              final res = await widget.bridge.organizeTrack(track: track, baseDir: baseDir);
+              await _refresh();
+              if (mounted) {
+                setState(() => _status = res['error'] != null
+                    ? 'Organize error: ${res['error']}'
+                    : 'Moved to ${res['path']}');
+              }
+            },
+            child: const Text('Move to Artist/Album Folder'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final ok = widget.bridge.updateTrackTags(
+                path: track.path,
+                title: titleCtrl.text.trim(),
+                artist: artistCtrl.text.trim(),
+                album: albumCtrl.text.trim(),
+                genre: genreCtrl.text.trim(),
+                year: int.tryParse(yearCtrl.text.trim()),
+                trackNumber: int.tryParse(numCtrl.text.trim()),
+              );
+              Navigator.pop(ctx, ok);
+            },
+            child: const Text('Save Tags'),
+          ),
+        ],
+      ),
+    );
+    if (saved == true) {
+      await _refresh();
     }
   }
 
@@ -587,7 +688,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       } else if (act == 'dl') {
                                         _downloadFlac(t);
                                       } else if (act == 'autotag') {
-                                        setState(() => _status = 'Fetching Deezer tags for ${t.title}...');
+                                        setState(() => _status = 'Fetching MusicBrainz/Deezer tags for ${t.title}...');
                                         final res = await widget.bridge.autoTagTrack(t);
                                         await _refresh();
                                         if (mounted) {
@@ -595,6 +696,11 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                               ? '${res['error']}'
                                               : 'Tagged: ${res['album']}');
                                         }
+                                      } else if (act == 'edittags') {
+                                        _openTagEditorDialog(t);
+                                      } else if (act == 'podcast') {
+                                        widget.bridge.setTrackPodcast(t.id, !t.isPodcast);
+                                        await _refresh();
                                       } else if (act == 'radio' && t.ytVideoId != null) {
                                         final added = await widget.bridge.startAutoDjRadio(t.ytVideoId!);
                                         if (mounted) {
@@ -607,8 +713,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                       const PopupMenuItem(value: 'end', child: Text('Add to Queue')),
                                       const PopupMenuItem(value: 'fix', child: Text('Fix Audio Match')),
                                       const PopupMenuItem(value: 'dl', child: Text('Download FLAC to Library')),
-                                      if (t.source == 'local')
+                                      if (t.source == 'local') ...[
+                                        const PopupMenuItem(value: 'edittags', child: Text('Edit Tags / Organize File')),
                                         const PopupMenuItem(value: 'autotag', child: Text('Auto-Tag Metadata')),
+                                      ],
+                                      PopupMenuItem(
+                                        value: 'podcast',
+                                        child: Text(t.isPodcast ? 'Unmark Podcast' : 'Mark as Podcast'),
+                                      ),
                                       if (t.ytVideoId != null)
                                         const PopupMenuItem(value: 'radio', child: Text('Start Auto-DJ Radio')),
                                     ],

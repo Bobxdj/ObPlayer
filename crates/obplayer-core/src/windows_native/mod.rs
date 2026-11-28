@@ -38,7 +38,8 @@ mod win_impl {
     use windows::Win32::UI::Shell::{
         ICustomDestinationList, ITaskbarList3, Shell_NotifyIconW, TaskbarList,
         NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-        NOTIFYICONDATAW, TBPF_NORMAL, TBPF_NOPROGRESS, TBPF_PAUSED,
+        NOTIFYICONDATAW, TBPF_NORMAL, TBPF_NOPROGRESS, TBPF_PAUSED, THBF_ENABLED,
+        THUMBBUTTON, THB_FLAGS, THB_TOOLTIP,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
@@ -46,8 +47,8 @@ mod win_impl {
         LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
         SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, HWND_NOTOPMOST,
         HWND_TOPMOST, IDI_APPLICATION, MF_STRING, MSG, PBT_APMSUSPEND, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-        TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_POWERBROADCAST, WM_QUIT,
+        SWP_NOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+        WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_POWERBROADCAST,
         WM_RBUTTONUP, WM_LBUTTONDBLCLK, WM_WTSSESSION_CHANGE, WNDCLASSW, WTS_SESSION_LOCK,
     };
 
@@ -78,6 +79,7 @@ mod win_impl {
         smtc: Mutex<Option<SmtcHandle>>,
         taskbar: Mutex<Option<TaskbarWrap>>,
         saved_normal_rect: Mutex<Option<(i32, i32, i32, i32)>>,
+        thumbbar_added: AtomicBool,
         threads: Vec<JoinHandle<()>>,
         quit_flag: Arc<AtomicBool>,
     }
@@ -158,6 +160,7 @@ mod win_impl {
                 smtc: Mutex::new(smtc_opt),
                 taskbar: Mutex::new(taskbar_opt),
                 saved_normal_rect: Mutex::new(None),
+                thumbbar_added: AtomicBool::new(false),
                 threads: vec![t_win32, t_pipe],
                 quit_flag,
             }
@@ -201,10 +204,36 @@ mod win_impl {
                 }
             }
 
-            // 2. Update Taskbar Progress
+            // 2. Update Taskbar Progress & Thumbnail Toolbar Buttons
             if let Some(app_hwnd) = find_obplayer_hwnd() {
                 if let Some(ref tb) = *self.taskbar.lock().unwrap_or_else(|e| e.into_inner()) {
                     unsafe {
+                        if !self.thumbbar_added.swap(true, Ordering::SeqCst) {
+                            let mut btns = [
+                                THUMBBUTTON {
+                                    dwMask: THB_TOOLTIP | THB_FLAGS,
+                                    iId: CMD_PREV as u32,
+                                    dwFlags: THBF_ENABLED,
+                                    ..Default::default()
+                                },
+                                THUMBBUTTON {
+                                    dwMask: THB_TOOLTIP | THB_FLAGS,
+                                    iId: CMD_PLAY_PAUSE as u32,
+                                    dwFlags: THBF_ENABLED,
+                                    ..Default::default()
+                                },
+                                THUMBBUTTON {
+                                    dwMask: THB_TOOLTIP | THB_FLAGS,
+                                    iId: CMD_NEXT as u32,
+                                    dwFlags: THBF_ENABLED,
+                                    ..Default::default()
+                                },
+                            ];
+                            copy_wide("Previous", &mut btns[0].szTip);
+                            copy_wide("Play / Pause", &mut btns[1].szTip);
+                            copy_wide("Next", &mut btns[2].szTip);
+                            let _ = tb.0.ThumbBarAddButtons(app_hwnd, &btns);
+                        }
                         if duration_secs > 0.0 {
                             let cur = (position_secs.max(0.0) * 1000.0) as u64;
                             let tot = (duration_secs.max(1.0) * 1000.0) as u64;
@@ -302,9 +331,13 @@ mod win_impl {
             let hwnd_val = *self.msg_hwnd.lock().unwrap_or_else(|e| e.into_inner());
             if hwnd_val != 0 {
                 unsafe {
-                    let _ = PostMessageW(HWND(hwnd_val), WM_QUIT, WPARAM(0), LPARAM(0));
+                    let _ = PostMessageW(HWND(hwnd_val), WM_CLOSE, WPARAM(0), LPARAM(0));
                 }
             }
+            // Unblock ConnectNamedPipe in run_ipc_pipe_server
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(r"\\.\pipe\obplayer_ipc");
             for t in self.threads.drain(..) {
                 let _ = t.join();
             }
@@ -621,6 +654,7 @@ mod win_impl {
                     // file drop closes handle; ensure disconnect handled gracefully
                 } else {
                     let _ = DisconnectNamedPipe(pipe);
+                    let _ = windows::Win32::Foundation::CloseHandle(pipe);
                 }
             }
         }

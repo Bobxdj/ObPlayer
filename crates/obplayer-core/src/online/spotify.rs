@@ -185,10 +185,76 @@ impl SpotifyClient {
             }
         }
 
+        // Sync user saved albums
+        let mut album_count = 0usize;
+        if let Ok(resp) = self
+            .http
+            .get("https://api.spotify.com/v1/me/albums?limit=50")
+            .bearer_auth(&token)
+            .send()
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>() {
+                if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                    for item in items {
+                        let Some(album_obj) = item.get("album") else {
+                            continue;
+                        };
+                        let album_name = album_obj
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Saved Album");
+                        let cover = album_obj
+                            .get("images")
+                            .and_then(|i| i.get(0))
+                            .and_then(|i| i.get("url"))
+                            .and_then(|u| u.as_str())
+                            .map(|s| s.to_string());
+                        if let Some(tracks_arr) = album_obj
+                            .pointer("/tracks/items")
+                            .and_then(|v| v.as_array())
+                        {
+                            for tr in tracks_arr {
+                                if let Some(mut dto) = parse_spotify_track(tr) {
+                                    dto.album = album_name.to_string();
+                                    if dto.cover_url.is_none() {
+                                        dto.cover_url = cover.clone();
+                                    }
+                                    let _ = db.upsert_track(&dto, 0);
+                                }
+                            }
+                            album_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sync followed artists into a playlist marker so they are searchable
+        if let Ok(resp) = self
+            .http
+            .get("https://api.spotify.com/v1/me/following?type=artist&limit=50")
+            .bearer_auth(&token)
+            .send()
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>() {
+                if let Some(artists) = json.pointer("/artists/items").and_then(|v| v.as_array()) {
+                    for art in artists {
+                        if let Some(name) = art.get("name").and_then(|v| v.as_str()) {
+                            let _ = db.upsert_playlist(
+                                &format!("Artist: {name}"),
+                                "spotify",
+                                art.get("id").and_then(|v| v.as_str()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(SpotifySyncReport {
             liked_songs: liked_count,
             playlists: pl_count,
-            saved_albums: 0,
+            saved_albums: album_count,
         })
     }
 

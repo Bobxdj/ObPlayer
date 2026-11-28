@@ -91,6 +91,9 @@ typedef _RateTrackDart = int Function(Pointer<Void>, int, int);
 typedef _UpdateResumeNative = Int32 Function(Pointer<Void>, Int64, Double);
 typedef _UpdateResumeDart = int Function(Pointer<Void>, int, double);
 
+typedef _SetPodcastNative = Int32 Function(Pointer<Void>, Int64, Bool);
+typedef _SetPodcastDart = int Function(Pointer<Void>, int, bool);
+
 DynamicLibrary _openObPlayerLib() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   final candidates = [
@@ -176,6 +179,7 @@ class TrackDto {
   final String? ytVideoId;
   final String? coverUrl;
   final bool isPodcast;
+  final double resumeSecs;
   final bool cachedLocally;
 
   const TrackDto({
@@ -201,6 +205,7 @@ class TrackDto {
     this.ytVideoId,
     this.coverUrl,
     this.isPodcast = false,
+    this.resumeSecs = 0.0,
     this.cachedLocally = false,
   });
 
@@ -229,6 +234,7 @@ class TrackDto {
         ytVideoId: j['yt_video_id'] as String?,
         coverUrl: j['cover_url'] as String?,
         isPodcast: j['is_podcast'] as bool? ?? false,
+        resumeSecs: (j['resume_secs'] as num?)?.toDouble() ?? 0.0,
         cachedLocally: j['cached_locally'] as bool? ?? false,
       );
 
@@ -861,6 +867,8 @@ class _FfiWorker {
     final checkApiHealth = lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_check_api_health_json');
     final autoTag = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_auto_tag_json');
     final startAutoDj = lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_start_auto_dj');
+    final organizeTrack = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_organize_track_json');
+    final importYtmHome = lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_import_ytm_home');
 
     final rx = ReceivePort();
     parentReady.send(rx.sendPort);
@@ -932,6 +940,7 @@ class _FfiWorker {
                   'fetch_lyrics' => fetchLyrics(handle, argPtr),
                   'resolve_artwork' => resolveArtwork(handle, argPtr),
                   'auto_tag' => autoTag(handle, argPtr),
+                  'organize_track' => organizeTrack(handle, argPtr),
                   _ => spotifyImportUrl(handle, argPtr),
                 };
                 msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
@@ -977,6 +986,8 @@ class _FfiWorker {
               } finally {
                 if (resPtr != nullptr) freeStr(resPtr);
               }
+            } else if (msg.op == 'import_ytm_home') {
+              msg.reply.send([msg.id, importYtmHome(handle)]);
             } else {
               msg.reply.send([msg.id, null]);
             }
@@ -1038,6 +1049,8 @@ class ObPlayerBridge {
   late final _ClearCacheDart _showMainWindow;
   late final _TwoStrDart _exportPlaylist;
   late final _UpdateResumeDart _updatePodcastResume;
+  late final _IntOneStrDart _updateTags;
+  late final _SetPodcastDart _setTrackPodcast;
 
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
@@ -1089,6 +1102,8 @@ class ObPlayerBridge {
     _showMainWindow = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_show_main_window');
     _exportPlaylist = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_export_playlist_json');
     _updatePodcastResume = _lib.lookupFunction<_UpdateResumeNative, _UpdateResumeDart>('obplayer_update_podcast_resume');
+    _updateTags = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_update_tags_json');
+    _setTrackPodcast = _lib.lookupFunction<_SetPodcastNative, _SetPodcastDart>('obplayer_set_track_podcast');
   }
 
   static Future<ObPlayerBridge> open({String? dataDir}) async {
@@ -1540,6 +1555,54 @@ class ObPlayerBridge {
 
   void updatePodcastResume(int trackId, double secs) =>
       _updatePodcastResume(_handle, trackId, secs);
+
+  bool updateTrackTags({
+    required String path,
+    required String title,
+    required String artist,
+    required String album,
+    required String genre,
+    int? year,
+    int? trackNumber,
+  }) {
+    final ptr = jsonEncode({
+      'path': path,
+      'title': title,
+      'artist': artist,
+      'album': album,
+      'genre': genre,
+      'year': year,
+      'track_number': trackNumber,
+    }).toNativeUtf8();
+    try {
+      return _updateTags(_handle, ptr) == 0;
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  Future<Map<String, dynamic>> organizeTrack({
+    required TrackDto track,
+    required String baseDir,
+  }) async {
+    final payload = jsonEncode({
+      'old_path': track.path,
+      'base_dir': baseDir,
+      'artist': track.artist,
+      'album': track.album,
+      'track_number': track.trackNumber,
+      'title': track.title,
+    });
+    final res = await _dbWorker!.call('organize_track', {'arg': payload}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<int> importYtmHome() async {
+    return (await _dbWorker!.call('import_ytm_home', {}) as int?) ?? 0;
+  }
+
+  void setTrackPodcast(int trackId, bool isPodcast) =>
+      _setTrackPodcast(_handle, trackId, isPodcast);
 
   void dispose() {
     _dbWorker?.dispose();

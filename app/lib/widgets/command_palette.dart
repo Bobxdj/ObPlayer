@@ -62,8 +62,9 @@ class _CommandPaletteDialogState extends State<CommandPaletteDialog> {
       ('Go to Library', Icons.library_music_rounded, () => widget.onNavigateTab(0)),
       ('Go to Now Playing & Lyrics', Icons.lyrics_rounded, () => widget.onNavigateTab(1)),
       ('Go to Playlists', Icons.playlist_play_rounded, () => widget.onNavigateTab(2)),
-      ('Go to Queue', Icons.queue_music_rounded, () => widget.onNavigateTab(3)),
-      ('Go to Settings & Health', Icons.tune_rounded, () => widget.onNavigateTab(4)),
+      ('Go to Podcasts & Audiobooks', Icons.podcasts_rounded, () => widget.onNavigateTab(3)),
+      ('Go to Queue', Icons.queue_music_rounded, () => widget.onNavigateTab(4)),
+      ('Go to Settings & Health', Icons.tune_rounded, () => widget.onNavigateTab(5)),
     ].where((a) => q.isEmpty || a.$1.toLowerCase().contains(q)).toList();
 
     return Dialog(

@@ -1140,3 +1140,101 @@ pub extern "C" fn obplayer_update_podcast_resume(
         -2
     }
 }
+
+#[no_mangle]
+pub extern "C" fn obplayer_update_tags_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return -2;
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        path: String,
+        title: String,
+        artist: String,
+        album: String,
+        genre: String,
+        year: Option<u32>,
+        track_number: Option<u32>,
+    }
+    let Ok(r) = serde_json::from_str::<Req>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core
+        .update_track_tags(&r.path, &r.title, &r.artist, &r.album, &r.genre, r.year, r.track_number)
+        .is_ok()
+    {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_organize_track_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        old_path: String,
+        base_dir: String,
+        artist: String,
+        album: String,
+        track_number: Option<u32>,
+        title: String,
+    }
+    let Ok(r) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.organize_track(
+        &r.old_path,
+        &r.base_dir,
+        &r.artist,
+        &r.album,
+        r.track_number,
+        &r.title,
+    ) {
+        Ok(p) => to_c_string(&serde_json::json!({ "path": p })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_import_ytm_home(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.import_ytm_home_to_library().map(|c| c as i32).unwrap_or(-2)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_set_track_podcast(
+    handle: *mut ObPlayerHandle,
+    track_id: i64,
+    is_podcast: bool,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.core.set_track_podcast(track_id, is_podcast).is_ok() {
+        0
+    } else {
+        -2
+    }
+}
