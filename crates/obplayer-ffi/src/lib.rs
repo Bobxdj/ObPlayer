@@ -239,6 +239,9 @@ enum FfiCommand {
     SetSleepTimer {
         mode: SleepTimerMode,
     },
+    SetPlaybackSpeed {
+        speed: f32,
+    },
 }
 
 #[no_mangle]
@@ -286,6 +289,7 @@ pub extern "C" fn obplayer_command_json(
         FfiCommand::SetEq { eq } => HostCommand::SetEq(eq),
         FfiCommand::SetCrossfade { secs, smart } => HostCommand::SetCrossfade { secs, smart },
         FfiCommand::SetSleepTimer { mode } => HostCommand::SetSleepTimer(mode),
+        FfiCommand::SetPlaybackSpeed { speed } => HostCommand::SetPlaybackSpeed(speed),
     };
     h.core.send_command(host_cmd);
     0
@@ -1037,4 +1041,102 @@ pub extern "C" fn obplayer_show_main_window(handle: *mut ObPlayerHandle) -> i32 
     let h = unsafe { &*handle };
     h.core.show_main_window();
     0
+}
+
+// --- Release Polish FFI Endpoints ---
+
+#[no_mangle]
+pub extern "C" fn obplayer_export_playlist_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        playlist_id: i64,
+        name: String,
+        format: String, // "m3u8" | "json"
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let Some(out_path) = rfd::FileDialog::new()
+        .set_file_name(format!("{}.{}", req.name, req.format))
+        .save_file()
+    else {
+        return to_c_string(&serde_json::json!({ "cancelled": true }));
+    };
+    let h = unsafe { &*handle };
+    match h
+        .core
+        .export_playlist(req.playlist_id, &req.name, &out_path.to_string_lossy(), &req.format)
+    {
+        Ok(_) => to_c_string(&serde_json::json!({ "path": out_path.to_string_lossy() })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_auto_tag_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        path: String,
+        artist: String,
+        title: String,
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.auto_tag_via_deezer(&req.path, &req.artist, &req.title) {
+        Ok(Some((album, bpm))) => to_c_string(&serde_json::json!({ "album": album, "bpm": bpm })),
+        Ok(None) => to_c_string(&serde_json::json!({ "error": "No Deezer match found" })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_start_auto_dj(
+    handle: *mut ObPlayerHandle,
+    video_id_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(vid) = cstr_to_str(video_id_utf8) else {
+        return -2;
+    };
+    let h = unsafe { &*handle };
+    h.core.start_auto_dj_radio(vid).map(|c| c as i32).unwrap_or(-3)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_update_podcast_resume(
+    handle: *mut ObPlayerHandle,
+    track_id: i64,
+    secs: f64,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.core.update_podcast_resume(track_id, secs).is_ok() {
+        0
+    } else {
+        -2
+    }
 }

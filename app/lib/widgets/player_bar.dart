@@ -194,6 +194,34 @@ class _PlayerBarState extends State<PlayerBar> {
                     icon: Icon(Icons.theater_comedy_rounded, size: 18, color: tk.textSecondary),
                     onPressed: widget.onOpenTheater,
                   ),
+                PopupMenuButton<double>(
+                  tooltip: 'Playback Speed (${widget.state.playbackSpeed.toStringAsFixed(2)}x)',
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                    child: Text(
+                      '${widget.state.playbackSpeed.toStringAsFixed(widget.state.playbackSpeed == 1.0 ? 0 : 2)}x',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: (widget.state.playbackSpeed - 1.0).abs() > 0.05
+                            ? tk.accent
+                            : tk.textSecondary,
+                      ),
+                    ),
+                  ),
+                  onSelected: (spd) => widget.bridge.sendCommand({
+                    'cmd': 'set_playback_speed',
+                    'speed': spd,
+                  }),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 0.75, child: Text('0.75x')),
+                    PopupMenuItem(value: 1.0, child: Text('1.0x (Normal)')),
+                    PopupMenuItem(value: 1.25, child: Text('1.25x')),
+                    PopupMenuItem(value: 1.5, child: Text('1.5x')),
+                    PopupMenuItem(value: 2.0, child: Text('2.0x')),
+                    PopupMenuItem(value: 2.5, child: Text('2.5x')),
+                  ],
+                ),
                 PopupMenuButton<String>(
                   tooltip: 'Sleep Timer',
                   icon: Icon(

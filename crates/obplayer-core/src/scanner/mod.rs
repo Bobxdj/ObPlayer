@@ -2,8 +2,10 @@ use crate::audio::ReplayGainInfo;
 use crate::db::{LibraryDb, TrackDto};
 use crate::error::Result;
 use image::ImageFormat;
+use lofty::config::WriteOptions;
 use lofty::file::AudioFile;
 use lofty::prelude::{Accessor, ItemKey, TaggedFileExt};
+use lofty::tag::Tag;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
 use std::path::Path;
@@ -215,4 +217,80 @@ pub fn load_local_thumbnail(path: &Path, max_dim: u32) -> Option<Vec<u8>> {
     let mut out = Cursor::new(Vec::new());
     resized.write_to(&mut out, ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+pub fn write_track_tags(
+    path: &Path,
+    title: &str,
+    artist: &str,
+    album: &str,
+    genre: &str,
+    year: Option<u32>,
+    track_number: Option<u32>,
+) -> Result<()> {
+    let mut tagged = lofty::read_from_path(path)
+        .map_err(|e| crate::error::ObError::Decoder(format!("Tag open failed: {e}")))?;
+    let tag_type = tagged.primary_tag_type();
+    let tag = match tagged.primary_tag_mut() {
+        Some(t) => t,
+        None => {
+            tagged.insert_tag(Tag::new(tag_type));
+            tagged.primary_tag_mut().unwrap()
+        }
+    };
+    tag.set_title(title.to_string());
+    tag.set_artist(artist.to_string());
+    tag.set_album(album.to_string());
+    if !genre.trim().is_empty() {
+        tag.set_genre(genre.to_string());
+    }
+    if let Some(y) = year {
+        tag.set_year(y);
+    }
+    if let Some(tn) = track_number {
+        tag.set_track(tn);
+    }
+    tagged
+        .save_to_path(path, WriteOptions::default())
+        .map_err(|e| crate::error::ObError::Decoder(format!("Tag save failed: {e}")))?;
+    Ok(())
+}
+
+/// Rename a local track into `base_dir/Artist/Album/Track# - Title.ext`.
+pub fn organize_track_file(
+    path: &Path,
+    base_dir: &Path,
+    artist: &str,
+    album: &str,
+    track_number: Option<u32>,
+    title: &str,
+) -> Result<std::path::PathBuf> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("flac");
+    let clean = |s: &str| -> String {
+        let c: String = s
+            .chars()
+            .map(|ch| match ch {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => ch,
+            })
+            .collect();
+        if c.trim().is_empty() {
+            "Unknown".into()
+        } else {
+            c.trim().into()
+        }
+    };
+    let dest_dir = base_dir.join(clean(artist)).join(clean(album));
+    std::fs::create_dir_all(&dest_dir)?;
+    let prefix = track_number
+        .map(|n| format!("{n:02} - "))
+        .unwrap_or_default();
+    let dest = dest_dir.join(format!("{prefix}{}.{ext}", clean(title)));
+    if path != dest {
+        std::fs::rename(path, &dest)?;
+    }
+    Ok(dest)
 }

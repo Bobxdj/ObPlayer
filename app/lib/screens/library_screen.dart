@@ -571,7 +571,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                   ),
                                   PopupMenuButton<String>(
                                     icon: Icon(Icons.more_horiz, size: 18, color: tk.textSecondary),
-                                    onSelected: (act) {
+                                    onSelected: (act) async {
                                       if (act == 'next') {
                                         widget.bridge.sendCommand({
                                           'cmd': 'enqueue_next',
@@ -586,13 +586,31 @@ class _LibraryScreenState extends State<LibraryScreen> {
                                         _openFixMatchDialog(t);
                                       } else if (act == 'dl') {
                                         _downloadFlac(t);
+                                      } else if (act == 'autotag') {
+                                        setState(() => _status = 'Fetching Deezer tags for ${t.title}...');
+                                        final res = await widget.bridge.autoTagTrack(t);
+                                        await _refresh();
+                                        if (mounted) {
+                                          setState(() => _status = res['error'] != null
+                                              ? '${res['error']}'
+                                              : 'Tagged: ${res['album']}');
+                                        }
+                                      } else if (act == 'radio' && t.ytVideoId != null) {
+                                        final added = await widget.bridge.startAutoDjRadio(t.ytVideoId!);
+                                        if (mounted) {
+                                          setState(() => _status = 'Auto-DJ queued $added tracks');
+                                        }
                                       }
                                     },
-                                    itemBuilder: (_) => const [
-                                      PopupMenuItem(value: 'next', child: Text('Play Next')),
-                                      PopupMenuItem(value: 'end', child: Text('Add to Queue')),
-                                      PopupMenuItem(value: 'fix', child: Text('Fix Audio Match')),
-                                      PopupMenuItem(value: 'dl', child: Text('Download FLAC to Library')),
+                                    itemBuilder: (_) => [
+                                      const PopupMenuItem(value: 'next', child: Text('Play Next')),
+                                      const PopupMenuItem(value: 'end', child: Text('Add to Queue')),
+                                      const PopupMenuItem(value: 'fix', child: Text('Fix Audio Match')),
+                                      const PopupMenuItem(value: 'dl', child: Text('Download FLAC to Library')),
+                                      if (t.source == 'local')
+                                        const PopupMenuItem(value: 'autotag', child: Text('Auto-Tag Metadata')),
+                                      if (t.ytVideoId != null)
+                                        const PopupMenuItem(value: 'radio', child: Text('Start Auto-DJ Radio')),
                                     ],
                                   ),
                                 ],

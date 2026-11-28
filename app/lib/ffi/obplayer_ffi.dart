@@ -88,6 +88,9 @@ typedef _OpenFilesDart = int Function(Pointer<Void>, Pointer<Utf8>, bool);
 typedef _RateTrackNative = Int32 Function(Pointer<Void>, Int64, Int32);
 typedef _RateTrackDart = int Function(Pointer<Void>, int, int);
 
+typedef _UpdateResumeNative = Int32 Function(Pointer<Void>, Int64, Double);
+typedef _UpdateResumeDart = int Function(Pointer<Void>, int, double);
+
 DynamicLibrary _openObPlayerLib() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   final candidates = [
@@ -724,6 +727,7 @@ class PlaybackStateDto {
   final bool sleepTimerEndOfTrack;
   final int sampleRate;
   final int channels;
+  final double playbackSpeed;
   final String? statusMessage;
 
   PlaybackStateDto({
@@ -747,6 +751,7 @@ class PlaybackStateDto {
     this.sleepTimerEndOfTrack = false,
     this.sampleRate = 0,
     this.channels = 0,
+    this.playbackSpeed = 1.0,
     this.statusMessage,
   }) : eq = eq ?? EqConfig();
 
@@ -780,6 +785,7 @@ class PlaybackStateDto {
         sleepTimerEndOfTrack: j['sleep_timer_end_of_track'] as bool? ?? false,
         sampleRate: (j['sample_rate'] as num?)?.toInt() ?? 0,
         channels: (j['channels'] as num?)?.toInt() ?? 0,
+        playbackSpeed: (j['playback_speed'] as num?)?.toDouble() ?? 1.0,
         statusMessage: j['status_message'] as String?,
       );
 }
@@ -853,6 +859,8 @@ class _FfiWorker {
     final fetchLyrics = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_fetch_lyrics_json');
     final resolveArtwork = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_resolve_artwork_json');
     final checkApiHealth = lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_check_api_health_json');
+    final autoTag = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_auto_tag_json');
+    final startAutoDj = lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_start_auto_dj');
 
     final rx = ReceivePort();
     parentReady.send(rx.sendPort);
@@ -923,6 +931,7 @@ class _FfiWorker {
                   'download_flac' => downloadFlac(handle, argPtr),
                   'fetch_lyrics' => fetchLyrics(handle, argPtr),
                   'resolve_artwork' => resolveArtwork(handle, argPtr),
+                  'auto_tag' => autoTag(handle, argPtr),
                   _ => spotifyImportUrl(handle, argPtr),
                 };
                 msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
@@ -930,10 +939,13 @@ class _FfiWorker {
                 calloc.free(argPtr);
                 if (resPtr != nullptr) freeStr(resPtr);
               }
-            } else if (msg.op == 'import_ytm') {
+            } else if (msg.op == 'import_ytm' || msg.op == 'start_auto_dj') {
               final argPtr = (msg.args['arg'] as String).toNativeUtf8();
               try {
-                msg.reply.send([msg.id, importYtm(handle, argPtr)]);
+                final res = msg.op == 'start_auto_dj'
+                    ? startAutoDj(handle, argPtr)
+                    : importYtm(handle, argPtr);
+                msg.reply.send([msg.id, res]);
               } finally {
                 calloc.free(argPtr);
               }
@@ -1024,6 +1036,8 @@ class ObPlayerBridge {
   late final _SetPausedDart _setMiniPlayer;
   late final _ClearCacheDart _hideToTray;
   late final _ClearCacheDart _showMainWindow;
+  late final _TwoStrDart _exportPlaylist;
+  late final _UpdateResumeDart _updatePodcastResume;
 
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
@@ -1073,6 +1087,8 @@ class ObPlayerBridge {
     _setMiniPlayer = _lib.lookupFunction<_SetPausedNative, _SetPausedDart>('obplayer_set_mini_player');
     _hideToTray = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_hide_to_tray');
     _showMainWindow = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_show_main_window');
+    _exportPlaylist = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_export_playlist_json');
+    _updatePodcastResume = _lib.lookupFunction<_UpdateResumeNative, _UpdateResumeDart>('obplayer_update_podcast_resume');
   }
 
   static Future<ObPlayerBridge> open({String? dataDir}) async {
@@ -1493,6 +1509,37 @@ class ObPlayerBridge {
   void setMiniPlayer(bool mini) => _setMiniPlayer(_handle, mini);
   void hideToTray() => _hideToTray(_handle);
   void showMainWindow() => _showMainWindow(_handle);
+
+  Map<String, dynamic> exportPlaylist(int playlistId, String name, String format) {
+    final ptr = jsonEncode({
+      'playlist_id': playlistId,
+      'name': name,
+      'format': format,
+    }).toNativeUtf8();
+    try {
+      final str = _takeString(_exportPlaylist(_handle, ptr), fallback: '{}');
+      return jsonDecode(str) as Map<String, dynamic>;
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  Future<Map<String, dynamic>> autoTagTrack(TrackDto track) async {
+    final payload = jsonEncode({
+      'path': track.path,
+      'artist': track.artist,
+      'title': track.title,
+    });
+    final res = await _dbWorker!.call('auto_tag', {'arg': payload}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<int> startAutoDjRadio(String videoId) async {
+    return (await _dbWorker!.call('start_auto_dj', {'arg': videoId}) as int?) ?? 0;
+  }
+
+  void updatePodcastResume(int trackId, double secs) =>
+      _updatePodcastResume(_handle, trackId, secs);
 
   void dispose() {
     _dbWorker?.dispose();

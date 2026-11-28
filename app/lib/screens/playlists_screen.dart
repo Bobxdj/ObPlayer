@@ -205,6 +205,22 @@ class _PlaylistsScreenState extends State<PlaylistsScreen> {
                             ),
                             title: Text(pl.name),
                             subtitle: Text('${pl.trackCount} tracks • ${pl.source.toUpperCase()}'),
+                            trailing: PopupMenuButton<String>(
+                              icon: const Icon(Icons.download_rounded, size: 16),
+                              tooltip: 'Export Playlist',
+                              onSelected: (fmt) {
+                                final res = widget.bridge.exportPlaylist(pl.id, pl.name, fmt);
+                                if (res['path'] != null) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    SnackBar(content: Text('Exported to ${res['path']}')),
+                                  );
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(value: 'm3u8', child: Text('Export .m3u8')),
+                                PopupMenuItem(value: 'json', child: Text('Export .json')),
+                              ],
+                            ),
                           ),
                       ],
                     ),

@@ -51,6 +51,8 @@ pub enum HostCommand {
         smart: bool,
     },
     SetSleepTimer(SleepTimerMode),
+    SetPlaybackSpeed(f32),
+    SetSponsorSegments(Vec<(f64, f64)>),
     RestoreSession {
         queue: Vec<QueuedTrack>,
         queue_index: Option<usize>,
@@ -114,6 +116,7 @@ impl AudioEngineHandle {
             volume: 0.85,
             smart_crossfade: true,
             replay_gain_mode: ReplayGainMode::Track,
+            playback_speed: 1.0,
             ..Default::default()
         }));
         let telemetry = Arc::new(SharedTelemetry::new());
@@ -211,9 +214,11 @@ struct AudioHost {
     seek_base_frames: u64,
     track_start_consumed_frames: u64,
 
-    // Crossfade state
+    // Crossfade & SponsorBlock state
     crossfade_tail: Vec<f32>,
     crossfade_pos: usize,
+    sponsor_segments: Vec<(f64, f64)>,
+    playback_speed: f32,
 }
 
 impl AudioHost {
@@ -238,6 +243,8 @@ impl AudioHost {
             track_start_consumed_frames: 0,
             crossfade_tail: Vec::new(),
             crossfade_pos: 0,
+            sponsor_segments: Vec::new(),
+            playback_speed: 1.0,
         }
     }
 
@@ -471,6 +478,15 @@ impl AudioHost {
                 drop(st);
                 self.update_output_gain();
             }
+            HostCommand::SetPlaybackSpeed(speed) => {
+                let clamped = speed.clamp(0.75, 2.5);
+                self.playback_speed = clamped;
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.playback_speed = clamped;
+            }
+            HostCommand::SetSponsorSegments(segs) => {
+                self.sponsor_segments = segs;
+            }
             HostCommand::RestoreSession {
                 queue,
                 queue_index,
@@ -558,6 +574,7 @@ impl AudioHost {
         self.pending_samples.clear();
         self.crossfade_tail.clear();
         self.crossfade_pos = 0;
+        self.sponsor_segments.clear();
         self.next_decoder = None;
         self.decoder = Some(dec);
         self.seek_base_frames = (seek_secs * stream_sr as f64) as u64;
@@ -787,7 +804,14 @@ impl AudioHost {
                             *s *= rg_gain;
                         }
                     }
-                    let adapted = adapt_audio(decode_buf, src_sr, src_ch, stream_sr, stream_ch);
+                    let adapted = adapt_audio(
+                        decode_buf,
+                        src_sr,
+                        src_ch,
+                        stream_sr,
+                        stream_ch,
+                        self.playback_speed,
+                    );
                     self.pending_samples.extend(adapted);
                 }
                 Ok(false) => {
@@ -826,6 +850,21 @@ impl AudioHost {
         }
 
         let mut chunk: Vec<f32> = self.pending_samples.drain(..to_push).collect();
+        if self.crossfade_pos < self.crossfade_tail.len() {
+            let total = self.crossfade_tail.len().max(1);
+            for s in chunk.iter_mut() {
+                if self.crossfade_pos >= total {
+                    break;
+                }
+                let t = self.crossfade_pos as f32 / total as f32;
+                *s = *s * t + self.crossfade_tail[self.crossfade_pos] * (1.0 - t);
+                self.crossfade_pos += 1;
+            }
+            if self.crossfade_pos >= total {
+                self.crossfade_tail.clear();
+                self.crossfade_pos = 0;
+            }
+        }
         self.eq.process_interleaved(&mut chunk);
         self.spectrum.push_interleaved(&chunk, stream_ch);
         let (bass, bands) = self.spectrum.compute(stream_sr);
@@ -843,16 +882,20 @@ impl AudioHost {
     }
 
     fn transition_gapless(&mut self) -> bool {
-        let next_info = {
+        let (next_info, prev_track, cf_secs, smart_cf) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = st.current_track.clone();
+            let cf = st.crossfade_secs;
+            let smart = st.smart_crossfade;
             let next_idx = st.queue_index.map(|i| i + 1).unwrap_or(0);
-            if next_idx < st.queue.len() {
+            let next = if next_idx < st.queue.len() {
                 let next_track = st.queue[next_idx].clone();
                 st.queue_index = Some(next_idx);
                 Some(next_track)
             } else {
                 None
-            }
+            };
+            (next, prev, cf, smart)
         };
 
         let Some(next_track) = next_info else {
@@ -862,6 +905,28 @@ impl AudioHost {
         let Ok(dec) = AudioDecoder::open(Path::new(&next_track.path)) else {
             return false;
         };
+
+        // Smart Crossfade: skip crossfade during sequential album playback
+        let apply_cf = cf_secs > 0.1
+            && !prev_track
+                .as_ref()
+                .is_some_and(|p| smart_cf && is_same_album_sequential(p, &next_track));
+        if apply_cf && !self.pending_samples.is_empty() {
+            let max_len = self
+                .stream
+                .as_ref()
+                .map(|s| (s.sample_rate as f32 * s.channels as f32 * cf_secs) as usize)
+                .unwrap_or(0);
+            self.crossfade_tail = self
+                .pending_samples
+                .drain(..self.pending_samples.len().min(max_len))
+                .collect();
+            self.crossfade_pos = 0;
+        } else {
+            self.crossfade_tail.clear();
+            self.crossfade_pos = 0;
+        }
+        self.sponsor_segments.clear();
 
         let dur = if dec.duration_secs > 0.0 {
             dec.duration_secs
@@ -966,14 +1031,25 @@ impl AudioHost {
         }
     }
 
-    fn sync_position_and_telemetry(&self) {
+    fn sync_position_and_telemetry(&mut self) {
         let Some(ref s) = self.stream else {
             return;
         };
         let consumed = s.consumed_frames.load(Ordering::Relaxed);
         let frames_played = consumed.saturating_sub(self.track_start_consumed_frames);
-        let total_frames = self.seek_base_frames + frames_played;
+        let total_frames =
+            self.seek_base_frames + ((frames_played as f64) * self.playback_speed as f64) as u64;
         let pos = total_frames as f64 / s.sample_rate.max(1) as f64;
+
+        // SponsorBlock auto-skip
+        if let Some(&(_, end)) = self
+            .sponsor_segments
+            .iter()
+            .find(|&&(start, end)| pos >= start && pos < end - 0.5)
+        {
+            self.seek_internal(end);
+            return;
+        }
 
         self.telemetry
             .position_secs
@@ -984,15 +1060,16 @@ impl AudioHost {
     }
 }
 
-/// Convert channel count and sample rate cleanly when Shared Mode output differs from source.
+/// Convert channel count, sample rate, and playback speed cleanly.
 fn adapt_audio(
     input: &[f32],
     src_sr: u32,
     src_ch: usize,
     dst_sr: u32,
     dst_ch: usize,
+    playback_speed: f32,
 ) -> Vec<f32> {
-    if src_sr == dst_sr && src_ch == dst_ch {
+    if src_sr == dst_sr && src_ch == dst_ch && (playback_speed - 1.0).abs() < 0.005 {
         return input.to_vec();
     }
 
@@ -1018,12 +1095,12 @@ fn adapt_audio(
         }
     }
 
-    if src_sr == dst_sr {
+    if src_sr == dst_sr && (playback_speed - 1.0).abs() < 0.005 {
         return ch_buf;
     }
 
-    // Linear interpolation resampling for Shared Mode rate differences
-    let ratio = src_sr as f64 / dst_sr as f64;
+    // Linear interpolation resampling for rate / speed adaptation
+    let ratio = (src_sr as f64 / dst_sr as f64) * (playback_speed.clamp(0.75, 2.5) as f64);
     let dst_frames = ((src_frames as f64) / ratio).ceil() as usize;
     let mut out = Vec::with_capacity(dst_frames * dst_ch);
 
@@ -1041,7 +1118,6 @@ fn adapt_audio(
     out
 }
 
-#[allow(dead_code)]
 fn is_same_album_sequential(a: &QueuedTrack, b: &QueuedTrack) -> bool {
     if a.album.is_empty() || a.album != b.album {
         return false;

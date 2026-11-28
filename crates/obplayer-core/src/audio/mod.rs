@@ -118,7 +118,13 @@ pub struct PlaybackStateDto {
     pub sleep_timer_end_of_track: bool,
     pub sample_rate: u32,
     pub channels: u16,
+    #[serde(default = "default_speed")]
+    pub playback_speed: f32,
     pub status_message: Option<String>,
+}
+
+fn default_speed() -> f32 {
+    1.0
 }
 
 /// 36-float telemetry frame matching `Float32List(36)` on the Dart side:

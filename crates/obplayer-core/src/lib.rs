@@ -192,17 +192,104 @@ impl ObPlayerCore {
         queue: Option<Vec<QueuedTrack>>,
         queue_index: Option<usize>,
     ) -> Result<ResolvedPlayback> {
-        let resolved = {
+        let (resolved, sponsor_enabled) = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-            resolve_track_for_playback(&db, &self.cache, &self.hifi, &self.ytm, &track)?
+            let online = db.load_online_settings().unwrap_or_default();
+            let res = resolve_track_for_playback(&db, &self.cache, &self.hifi, &self.ytm, &track)?;
+            (res, online.sponsorblock_enabled)
         };
+        let yt_vid = track.yt_video_id.clone();
         track.path = resolved.local_path.clone();
         self.engine.send(HostCommand::PlayTrack {
             track,
             queue,
             queue_index,
         });
+        if sponsor_enabled {
+            if let Some(vid) = yt_vid.filter(|v| !v.is_empty()) {
+                let segs: Vec<(f64, f64)> = self
+                    .ytm
+                    .fetch_sponsorblock_segments(&vid)
+                    .into_iter()
+                    .map(|s| (s.start_secs, s.end_secs))
+                    .collect();
+                if !segs.is_empty() {
+                    self.engine.send(HostCommand::SetSponsorSegments(segs));
+                }
+            }
+        }
         Ok(resolved)
+    }
+
+    pub fn start_auto_dj_radio(&self, video_id: &str) -> Result<usize> {
+        let items = self.ytm.fetch_radio_next(video_id)?;
+        let count = items.len();
+        for m in items {
+            let q = QueuedTrack {
+                id: 0,
+                path: format!("ytm://{}", m.video_id),
+                title: m.title,
+                artist: m.artist.clone(),
+                album: m.album,
+                album_artist: m.artist,
+                track_number: None,
+                disc_number: None,
+                duration_secs: m.duration_secs,
+                replay_gain: audio::ReplayGainInfo {
+                    track_gain_db: None,
+                    album_gain_db: None,
+                    track_peak: None,
+                    album_peak: None,
+                },
+                source: "ytmusic".into(),
+                isrc: None,
+                spotify_uri: None,
+                yt_video_id: Some(m.video_id),
+                is_podcast: false,
+            };
+            self.engine.send(HostCommand::EnqueueEnd(q));
+        }
+        Ok(count)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_track_tags(
+        &self,
+        path: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        genre: &str,
+        year: Option<u32>,
+        track_number: Option<u32>,
+    ) -> Result<()> {
+        scanner::write_track_tags(Path::new(path), title, artist, album, genre, year, track_number)?;
+        if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+            if let Ok(dto) = scanner::extract_track_metadata(Path::new(path), ext) {
+                let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = db.upsert_track(&dto, 0);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn auto_tag_via_deezer(&self, path: &str, artist: &str, title: &str) -> Result<Option<(String, String)>> {
+        if let Some((album, bpm, _cover)) = online::resolver::fetch_deezer_metadata(artist, title) {
+            let _ = scanner::write_track_tags(Path::new(path), title, artist, &album, "", None, None);
+            if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
+                if let Ok(dto) = scanner::extract_track_metadata(Path::new(path), ext) {
+                    let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = db.upsert_track(&dto, 0);
+                }
+            }
+            return Ok(Some((album, bpm)));
+        }
+        Ok(None)
+    }
+
+    pub fn update_podcast_resume(&self, track_id: i64, secs: f64) -> Result<()> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.update_podcast_resume(track_id, secs)
     }
 
     pub fn search_ytm(&self, query: &str) -> Result<Vec<YtTrackMatch>> {
