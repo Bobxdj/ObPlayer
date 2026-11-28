@@ -4,7 +4,9 @@ use obplayer_core::audio::engine::HostCommand;
 use obplayer_core::audio::{
     EqConfig, OutputMode, QueuedTrack, ReplayGainMode, SleepTimerMode, TELEMETRY_LEN,
 };
-use obplayer_core::db::{AudioMatchOverrideDto, OnlineSettingsDto, SmartPlaylistDto};
+use obplayer_core::db::{
+    AudioMatchOverrideDto, MediaVisualSettingsDto, OnlineSettingsDto, SmartPlaylistDto,
+};
 use obplayer_core::scanner::load_local_thumbnail;
 use obplayer_core::ObPlayerCore;
 use serde::Deserialize;
@@ -710,4 +712,177 @@ pub extern "C" fn obplayer_eval_smart_playlist_json(
         Ok(tracks) => to_c_string(&tracks),
         Err(_) => ptr::null_mut(),
     }
+}
+
+// --- Milestone 3 FFI Endpoints ---
+
+#[no_mangle]
+pub extern "C" fn obplayer_fetch_lyrics_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        track_key: String,
+        title: String,
+        artist: String,
+        album: String,
+        duration_secs: f64,
+        yt_video_id: Option<String>,
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.fetch_lyrics(
+        &req.track_key,
+        &req.title,
+        &req.artist,
+        &req.album,
+        req.duration_secs,
+        req.yt_video_id.as_deref(),
+    ) {
+        Some(doc) => to_c_string(&doc),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_resolve_artwork_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        track_key: String,
+        title: String,
+        artist: String,
+        album: String,
+        spotify_uri: Option<String>,
+        fallback_cover_url: Option<String>,
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    let res = h.core.resolve_artwork(
+        &req.track_key,
+        &req.title,
+        &req.artist,
+        &req.album,
+        req.spotify_uri.as_deref(),
+        req.fallback_cover_url.as_deref(),
+    );
+    to_c_string(&res)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_poll_animated_cover_frame(
+    handle: *mut ObPlayerHandle,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    unsafe { *out_len = 0 };
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    let Some(mut bytes) = h.core.poll_animated_cover_frame() else {
+        return ptr::null_mut();
+    };
+    bytes.shrink_to_fit();
+    let len = bytes.len();
+    let ptr = bytes.as_mut_ptr();
+    std::mem::forget(bytes);
+    unsafe { *out_len = len };
+    ptr
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_set_animated_cover_paused(
+    handle: *mut ObPlayerHandle,
+    paused: bool,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.set_animated_cover_paused(paused);
+    0
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_get_visual_settings_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.load_visual_settings() {
+        Ok(s) => to_c_string(&s),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_save_visual_settings_json(
+    handle: *mut ObPlayerHandle,
+    json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(json_utf8) else {
+        return -2;
+    };
+    let Ok(s) = serde_json::from_str::<MediaVisualSettingsDto>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core.save_visual_settings(&s).is_ok() {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_check_api_health_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    to_c_string(&h.core.check_api_health())
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_get_debug_logs_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    to_c_string(&h.core.get_debug_logs())
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_clear_debug_logs(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    h.core.clear_debug_logs();
+    0
 }

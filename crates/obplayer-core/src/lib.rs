@@ -1,19 +1,25 @@
+pub mod artwork;
 pub mod audio;
 pub mod db;
 pub mod error;
+pub mod health;
+pub mod lyrics;
 pub mod online;
 pub mod scanner;
 
+use artwork::{AnimatedCoverDecoder, ArtworkResolver, ResolvedArtworkDto};
 use audio::engine::{AudioEngineHandle, HostCommand};
 use audio::{
     AudioDeviceInfo, EqConfig, OutputMode, PlaybackStateDto, QueuedTrack, ReplayGainMode,
     SleepTimerMode, TELEMETRY_LEN,
 };
 use db::{
-    AudioMatchOverrideDto, HifiInstanceDto, LibraryDb, LibraryFolderDto, OnlineSettingsDto,
-    PlaylistDto, SessionSnapshot, SmartPlaylistDto, TrackDto,
+    AudioMatchOverrideDto, HifiInstanceDto, LibraryDb, LibraryFolderDto, MediaVisualSettingsDto,
+    OnlineSettingsDto, PlaylistDto, SessionSnapshot, SmartPlaylistDto, TrackDto,
 };
 use error::Result;
+use health::{check_all_apis, ApiHealthItem, DebugLogEntry, DebugLogger};
+use lyrics::{LyricsDocument, LyricsWaterfall};
 use online::cache::DiskAudioCache;
 use online::hifi::{HifiClient, HifiTrackMatch};
 use online::resolver::{export_playlist_file, resolve_track_for_playback, ResolvedPlayback};
@@ -31,6 +37,10 @@ pub struct ObPlayerCore {
     pub hifi: HifiClient,
     pub ytm: YtMusicClient,
     pub spotify: SpotifyClient,
+    pub lyrics: LyricsWaterfall,
+    pub artwork: ArtworkResolver,
+    pub video_decoder: Mutex<AnimatedCoverDecoder>,
+    pub logger: DebugLogger,
 }
 
 impl ObPlayerCore {
@@ -79,6 +89,10 @@ impl ObPlayerCore {
             hifi: HifiClient::new(),
             ytm: YtMusicClient::new(),
             spotify: SpotifyClient::new(),
+            lyrics: LyricsWaterfall::new(),
+            artwork: ArtworkResolver::new(),
+            video_decoder: Mutex::new(AnimatedCoverDecoder::new()),
+            logger: DebugLogger::default(),
         })
     }
 
@@ -380,5 +394,121 @@ impl ObPlayerCore {
 
     pub fn set_sleep_timer(&self, mode: SleepTimerMode) {
         self.engine.send(HostCommand::SetSleepTimer(mode));
+    }
+
+    // --- Milestone 3: Lyrics, Animated Artwork, Low-GPU, API Health ---
+    #[allow(clippy::too_many_arguments)]
+    pub fn fetch_lyrics(
+        &self,
+        track_key: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        duration_secs: f64,
+        yt_video_id: Option<&str>,
+    ) -> Option<LyricsDocument> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        self.lyrics.fetch_or_cached(
+            &db,
+            &self.logger,
+            track_key,
+            title,
+            artist,
+            album,
+            duration_secs,
+            yt_video_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn resolve_artwork(
+        &self,
+        track_key: &str,
+        title: &str,
+        artist: &str,
+        album: &str,
+        spotify_uri: Option<&str>,
+        fallback_cover_url: Option<&str>,
+    ) -> ResolvedArtworkDto {
+        let (priority, low_gpu) = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let vs = db.load_visual_settings().unwrap_or_default();
+            (vs.artwork_priority, vs.low_gpu_mode)
+        };
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        let res = self.artwork.resolve_or_cached(
+            &db,
+            &self.logger,
+            track_key,
+            title,
+            artist,
+            album,
+            spotify_uri,
+            fallback_cover_url,
+            &priority,
+        );
+        drop(db);
+
+        let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
+        if low_gpu {
+            dec.stop();
+        } else if let Some(ref vid_url) = res.active_video_url {
+            dec.start(vid_url);
+        } else {
+            dec.stop();
+        }
+        res
+    }
+
+    pub fn poll_animated_cover_frame(&self) -> Option<Vec<u8>> {
+        let dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
+        dec.latest_frame_png()
+    }
+
+    pub fn set_animated_cover_paused(&self, paused: bool) {
+        if paused {
+            let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
+            dec.stop();
+        }
+    }
+
+    pub fn load_visual_settings(&self) -> Result<MediaVisualSettingsDto> {
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.load_visual_settings()
+    }
+
+    pub fn save_visual_settings(&self, s: &MediaVisualSettingsDto) -> Result<()> {
+        if s.low_gpu_mode {
+            let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
+            dec.stop();
+        }
+        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        db.save_visual_settings(s)
+    }
+
+    pub fn check_api_health(&self) -> Vec<ApiHealthItem> {
+        let hifi_urls: Vec<String> = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            db.list_hifi_instances()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|i| i.url)
+                .collect()
+        };
+        let items = check_all_apis(&hifi_urls);
+        self.logger.log(
+            "INFO",
+            "health",
+            format!("Checked {} API endpoints", items.len()),
+        );
+        items
+    }
+
+    pub fn get_debug_logs(&self) -> Vec<DebugLogEntry> {
+        self.logger.snapshot()
+    }
+
+    pub fn clear_debug_logs(&self) {
+        self.logger.clear();
     }
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'ffi/obplayer_ffi.dart';
 import 'screens/library_screen.dart';
+import 'screens/now_playing_screen.dart';
 import 'screens/playlists_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/ob_tokens.dart';
@@ -27,6 +28,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   ObPlayerBridge? _bridge;
   String? _initError;
   PlaybackStateDto _state = PlaybackStateDto();
+  MediaVisualSettingsDto _visualSettings = const MediaVisualSettingsDto();
   int _navIndex = 0;
 
   late final Ticker _ticker;
@@ -45,6 +47,20 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         _bridge?.saveSession();
         return AppExitResponse.exit;
       },
+      onStateChange: (state) {
+        if (_visualSettings.autoPauseGpuOnMinimize && _bridge != null) {
+          final minimized = state == AppLifecycleState.hidden ||
+              state == AppLifecycleState.paused;
+          _bridge!.setAnimatedCoverPaused(minimized);
+          if (mounted) {
+            setState(() {
+              _tokens = _tokens.copyWith(
+                reduceEffects: minimized || _visualSettings.lowGpuMode,
+              );
+            });
+          }
+        }
+      },
     );
 
     _boot();
@@ -57,9 +73,12 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         bridge.dispose();
         return;
       }
+      final vs = bridge.getVisualSettings();
       setState(() {
         _bridge = bridge;
         _state = bridge.getState();
+        _visualSettings = vs;
+        _tokens = _tokens.copyWith(reduceEffects: vs.lowGpuMode);
       });
       _ticker.start();
       _stateTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
@@ -138,12 +157,28 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                           state: _state,
                                           tokens: _tokens,
                                         ),
-                                      1 => PlaylistsScreen(
+                                      1 => NowPlayingScreen(
+                                          key: const ValueKey('now_playing'),
+                                          bridge: _bridge!,
+                                          state: _state,
+                                          tokens: _tokens,
+                                          visualSettings: _visualSettings,
+                                          onVisualSettingsChanged: (next) {
+                                            _bridge!.saveVisualSettings(next);
+                                            setState(() {
+                                              _visualSettings = next;
+                                              _tokens = _tokens.copyWith(
+                                                reduceEffects: next.lowGpuMode,
+                                              );
+                                            });
+                                          },
+                                        ),
+                                      2 => PlaylistsScreen(
                                           key: const ValueKey('playlists'),
                                           bridge: _bridge!,
                                           tokens: _tokens,
                                         ),
-                                      2 => _QueueView(
+                                      3 => _QueueView(
                                           key: const ValueKey('queue'),
                                           bridge: _bridge!,
                                           state: _state,
@@ -156,6 +191,16 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                           tokens: _tokens,
                                           onTokensChanged: (next) =>
                                               setState(() => _tokens = next),
+                                          visualSettings: _visualSettings,
+                                          onVisualSettingsChanged: (next) {
+                                            _bridge!.saveVisualSettings(next);
+                                            setState(() {
+                                              _visualSettings = next;
+                                              _tokens = _tokens.copyWith(
+                                                reduceEffects: next.lowGpuMode,
+                                              );
+                                            });
+                                          },
                                         ),
                                     },
                                   ),
@@ -192,9 +237,10 @@ class _Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = const [
       (Icons.library_music_rounded, 'Library'),
+      (Icons.lyrics_rounded, 'Now Playing'),
       (Icons.playlist_play_rounded, 'Playlists'),
       (Icons.queue_music_rounded, 'Queue'),
-      (Icons.tune_rounded, 'Audio & EQ'),
+      (Icons.tune_rounded, 'Settings & Health'),
     ];
     return Container(
       width: 210,

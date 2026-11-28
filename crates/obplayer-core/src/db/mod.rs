@@ -163,6 +163,32 @@ impl Default for OnlineSettingsDto {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MediaVisualSettingsDto {
+    pub artwork_priority: String, // "spotify_canvas_first" | "apple_music_first"
+    pub lyrics_offset_ms: i32,
+    pub low_gpu_mode: bool,
+    pub auto_pause_gpu_on_minimize: bool,
+}
+
+impl Default for MediaVisualSettingsDto {
+    fn default() -> Self {
+        Self {
+            artwork_priority: "spotify_canvas_first".to_string(),
+            lyrics_offset_ms: 0,
+            low_gpu_mode: false,
+            auto_pause_gpu_on_minimize: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedArtworkDto {
+    pub apple_animated_url: Option<String>,
+    pub spotify_canvas_url: Option<String>,
+    pub static_cover_url: Option<String>,
+}
+
 pub struct LibraryDb {
     conn: Connection,
 }
@@ -294,6 +320,26 @@ impl LibraryDb {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 snapshot_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
+                track_key TEXT PRIMARY KEY,
+                doc_json TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS artwork_cache (
+                track_key TEXT PRIMARY KEY,
+                apple_animated_url TEXT,
+                spotify_canvas_url TEXT,
+                static_cover_url TEXT,
+                fetched_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS api_token_cache (
+                provider TEXT PRIMARY KEY,
+                token TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
             );
             ",
         )?;
@@ -964,6 +1010,114 @@ impl LibraryDb {
         match json {
             Some(j) => Ok(Some(serde_json::from_str(&j)?)),
             None => Ok(None),
+        }
+    }
+
+    // --- Milestone 3: Lyrics, Artwork, Token & Visual Settings ---
+    pub fn get_cached_lyrics(&self, track_key: &str) -> Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT doc_json FROM lyrics_cache WHERE track_key = ?1",
+                params![track_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn put_cached_lyrics(&self, track_key: &str, doc_json: &str) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO lyrics_cache (track_key, doc_json, fetched_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(track_key) DO UPDATE SET doc_json = excluded.doc_json, fetched_at = excluded.fetched_at",
+            params![track_key, doc_json, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_cached_artwork(&self, track_key: &str) -> Result<Option<CachedArtworkDto>> {
+        self.conn
+            .query_row(
+                "SELECT apple_animated_url, spotify_canvas_url, static_cover_url
+                 FROM artwork_cache WHERE track_key = ?1",
+                params![track_key],
+                |r| {
+                    Ok(CachedArtworkDto {
+                        apple_animated_url: r.get(0)?,
+                        spotify_canvas_url: r.get(1)?,
+                        static_cover_url: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn put_cached_artwork(&self, track_key: &str, art: &CachedArtworkDto) -> Result<()> {
+        let now = chrono::Utc::now().timestamp();
+        self.conn.execute(
+            "INSERT INTO artwork_cache (track_key, apple_animated_url, spotify_canvas_url, static_cover_url, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(track_key) DO UPDATE SET
+                apple_animated_url = COALESCE(excluded.apple_animated_url, artwork_cache.apple_animated_url),
+                spotify_canvas_url = COALESCE(excluded.spotify_canvas_url, artwork_cache.spotify_canvas_url),
+                static_cover_url = COALESCE(excluded.static_cover_url, artwork_cache.static_cover_url),
+                fetched_at = excluded.fetched_at",
+            params![
+                track_key,
+                art.apple_animated_url,
+                art.spotify_canvas_url,
+                art.static_cover_url,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_cached_api_token(&self, provider: &str) -> Result<Option<String>> {
+        let now = chrono::Utc::now().timestamp();
+        let row: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT token, expires_at FROM api_token_cache WHERE provider = ?1",
+                params![provider],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(tok, exp)| if exp > now + 30 { Some(tok) } else { None }))
+    }
+
+    pub fn put_cached_api_token(&self, provider: &str, token: &str, expires_at: i64) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO api_token_cache (provider, token, expires_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(provider) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at",
+            params![provider, token, expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_visual_settings(&self, s: &MediaVisualSettingsDto) -> Result<()> {
+        let json = serde_json::to_string(s)?;
+        self.conn.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES ('visual_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_visual_settings(&self) -> Result<MediaVisualSettingsDto> {
+        let json: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'visual_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(j) => Ok(serde_json::from_str(&j).unwrap_or_default()),
+            None => Ok(MediaVisualSettingsDto::default()),
         }
     }
 }

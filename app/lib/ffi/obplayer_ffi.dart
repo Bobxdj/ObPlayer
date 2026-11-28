@@ -74,6 +74,13 @@ typedef _CacheBytesDart = int Function(Pointer<Void>);
 typedef _ClearCacheNative = Int32 Function(Pointer<Void>);
 typedef _ClearCacheDart = int Function(Pointer<Void>);
 
+// Milestone 3 FFI signatures
+typedef _PollFrameNative = Pointer<Uint8> Function(Pointer<Void>, Pointer<IntPtr>);
+typedef _PollFrameDart = Pointer<Uint8> Function(Pointer<Void>, Pointer<IntPtr>);
+
+typedef _SetPausedNative = Int32 Function(Pointer<Void>, Bool);
+typedef _SetPausedDart = int Function(Pointer<Void>, bool);
+
 DynamicLibrary _openObPlayerLib() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   final candidates = [
@@ -364,6 +371,169 @@ class PlaylistDto {
       );
 }
 
+// --- Milestone 3 DTOs ---
+class LyricWord {
+  final int startMs;
+  final int endMs;
+  final String text;
+
+  const LyricWord({required this.startMs, required this.endMs, required this.text});
+
+  factory LyricWord.fromJson(Map<String, dynamic> j) => LyricWord(
+        startMs: (j['start_ms'] as num?)?.toInt() ?? 0,
+        endMs: (j['end_ms'] as num?)?.toInt() ?? 0,
+        text: j['text'] as String? ?? '',
+      );
+}
+
+class LyricLine {
+  final int startMs;
+  final int endMs;
+  final String text;
+  final List<LyricWord> words;
+
+  const LyricLine({
+    required this.startMs,
+    required this.endMs,
+    required this.text,
+    required this.words,
+  });
+
+  factory LyricLine.fromJson(Map<String, dynamic> j) => LyricLine(
+        startMs: (j['start_ms'] as num?)?.toInt() ?? 0,
+        endMs: (j['end_ms'] as num?)?.toInt() ?? 0,
+        text: j['text'] as String? ?? '',
+        words: (j['words'] as List<dynamic>?)
+                ?.map((e) => LyricWord.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            const [],
+      );
+}
+
+class LyricsDocument {
+  final String provider;
+  final bool isWordSynced;
+  final bool isLineSynced;
+  final List<LyricLine> lines;
+
+  const LyricsDocument({
+    required this.provider,
+    required this.isWordSynced,
+    required this.isLineSynced,
+    required this.lines,
+  });
+
+  factory LyricsDocument.fromJson(Map<String, dynamic> j) => LyricsDocument(
+        provider: j['provider'] as String? ?? '',
+        isWordSynced: j['is_word_synced'] as bool? ?? false,
+        isLineSynced: j['is_line_synced'] as bool? ?? false,
+        lines: (j['lines'] as List<dynamic>?)
+                ?.map((e) => LyricLine.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            const [],
+      );
+}
+
+class ResolvedArtworkDto {
+  final String? activeVideoUrl;
+  final String? activeVideoKind;
+  final String? appleAnimatedUrl;
+  final String? spotifyCanvasUrl;
+  final String? staticCoverUrl;
+
+  const ResolvedArtworkDto({
+    this.activeVideoUrl,
+    this.activeVideoKind,
+    this.appleAnimatedUrl,
+    this.spotifyCanvasUrl,
+    this.staticCoverUrl,
+  });
+
+  factory ResolvedArtworkDto.fromJson(Map<String, dynamic> j) => ResolvedArtworkDto(
+        activeVideoUrl: j['active_video_url'] as String?,
+        activeVideoKind: j['active_video_kind'] as String?,
+        appleAnimatedUrl: j['apple_animated_url'] as String?,
+        spotifyCanvasUrl: j['spotify_canvas_url'] as String?,
+        staticCoverUrl: j['static_cover_url'] as String?,
+      );
+}
+
+class MediaVisualSettingsDto {
+  final String artworkPriority; // 'spotify_canvas_first' | 'apple_music_first'
+  final int lyricsOffsetMs;
+  final bool lowGpuMode;
+  final bool autoPauseGpuOnMinimize;
+
+  const MediaVisualSettingsDto({
+    this.artworkPriority = 'spotify_canvas_first',
+    this.lyricsOffsetMs = 0,
+    this.lowGpuMode = false,
+    this.autoPauseGpuOnMinimize = true,
+  });
+
+  factory MediaVisualSettingsDto.fromJson(Map<String, dynamic> j) => MediaVisualSettingsDto(
+        artworkPriority: j['artwork_priority'] as String? ?? 'spotify_canvas_first',
+        lyricsOffsetMs: (j['lyrics_offset_ms'] as num?)?.toInt() ?? 0,
+        lowGpuMode: j['low_gpu_mode'] as bool? ?? false,
+        autoPauseGpuOnMinimize: j['auto_pause_gpu_on_minimize'] as bool? ?? true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'artwork_priority': artworkPriority,
+        'lyrics_offset_ms': lyricsOffsetMs,
+        'low_gpu_mode': lowGpuMode,
+        'auto_pause_gpu_on_minimize': autoPauseGpuOnMinimize,
+      };
+}
+
+class ApiHealthItem {
+  final String name;
+  final String url;
+  final bool online;
+  final int latencyMs;
+  final int? statusCode;
+  final String? detail;
+
+  const ApiHealthItem({
+    required this.name,
+    required this.url,
+    required this.online,
+    required this.latencyMs,
+    this.statusCode,
+    this.detail,
+  });
+
+  factory ApiHealthItem.fromJson(Map<String, dynamic> j) => ApiHealthItem(
+        name: j['name'] as String? ?? '',
+        url: j['url'] as String? ?? '',
+        online: j['online'] as bool? ?? false,
+        latencyMs: (j['latency_ms'] as num?)?.toInt() ?? 0,
+        statusCode: (j['status_code'] as num?)?.toInt(),
+        detail: j['detail'] as String?,
+      );
+}
+
+class DebugLogEntry {
+  final String timestamp;
+  final String level;
+  final String component;
+  final String message;
+
+  const DebugLogEntry({
+    required this.timestamp,
+    required this.level,
+    required this.component,
+    required this.message,
+  });
+
+  factory DebugLogEntry.fromJson(Map<String, dynamic> j) => DebugLogEntry(
+        timestamp: j['timestamp'] as String? ?? '',
+        level: j['level'] as String? ?? 'INFO',
+        component: j['component'] as String? ?? '',
+        message: j['message'] as String? ?? '',
+      );
+}
+
 class EqConfig {
   final bool enabled;
   final double preampDb;
@@ -564,6 +734,9 @@ class _FfiWorker {
     final spotifyConnect = lib.lookupFunction<_SpotifyConnectNative, _SpotifyConnectDart>('obplayer_spotify_connect');
     final spotifySync = lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_spotify_sync');
     final spotifyImportUrl = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_spotify_import_url');
+    final fetchLyrics = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_fetch_lyrics_json');
+    final resolveArtwork = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_resolve_artwork_json');
+    final checkApiHealth = lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_check_api_health_json');
 
     final rx = ReceivePort();
     parentReady.send(rx.sendPort);
@@ -632,6 +805,8 @@ class _FfiWorker {
                   'search_hifi' => searchHifi(handle, argPtr),
                   'search_ytm' => searchYtm(handle, argPtr),
                   'download_flac' => downloadFlac(handle, argPtr),
+                  'fetch_lyrics' => fetchLyrics(handle, argPtr),
+                  'resolve_artwork' => resolveArtwork(handle, argPtr),
                   _ => spotifyImportUrl(handle, argPtr),
                 };
                 msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
@@ -663,6 +838,14 @@ class _FfiWorker {
               try {
                 resPtr = spotifySync(handle);
                 msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
+              } finally {
+                if (resPtr != nullptr) freeStr(resPtr);
+              }
+            } else if (msg.op == 'check_api_health') {
+              Pointer<Utf8> resPtr = nullptr;
+              try {
+                resPtr = checkApiHealth(handle);
+                msg.reply.send([msg.id, resPtr == nullptr ? '[]' : resPtr.toDartString()]);
               } finally {
                 if (resPtr != nullptr) freeStr(resPtr);
               }
@@ -707,6 +890,13 @@ class ObPlayerBridge {
   late final _GetStrDart _listSmartPlaylists;
   late final _IntOneStrDart _saveSmartPlaylist;
   late final _TwoStrDart _evalSmartPlaylist;
+  late final _FreeBytesDart _freeBytes;
+  late final _PollFrameDart _pollFrame;
+  late final _SetPausedDart _setAnimPaused;
+  late final _GetStrDart _getVisualSettings;
+  late final _IntOneStrDart _saveVisualSettings;
+  late final _GetStrDart _getDebugLogs;
+  late final _ClearCacheDart _clearDebugLogs;
 
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
@@ -738,6 +928,13 @@ class ObPlayerBridge {
     _listSmartPlaylists = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_list_smart_playlists_json');
     _saveSmartPlaylist = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_smart_playlist_json');
     _evalSmartPlaylist = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_eval_smart_playlist_json');
+    _freeBytes = _lib.lookupFunction<_FreeBytesNative, _FreeBytesDart>('obplayer_free_bytes');
+    _pollFrame = _lib.lookupFunction<_PollFrameNative, _PollFrameDart>('obplayer_poll_animated_cover_frame');
+    _setAnimPaused = _lib.lookupFunction<_SetPausedNative, _SetPausedDart>('obplayer_set_animated_cover_paused');
+    _getVisualSettings = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_visual_settings_json');
+    _saveVisualSettings = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_visual_settings_json');
+    _getDebugLogs = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_debug_logs_json');
+    _clearDebugLogs = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_clear_debug_logs');
   }
 
   static Future<ObPlayerBridge> open({String? dataDir}) async {
@@ -1031,6 +1228,86 @@ class ObPlayerBridge {
       if (resPtr != nullptr) _freeString(resPtr);
     }
   }
+
+  // --- Milestone 3 Async & Sync APIs ---
+  Future<LyricsDocument?> fetchLyrics(TrackDto track) async {
+    final payload = jsonEncode({
+      'track_key': track.path,
+      'title': track.title,
+      'artist': track.artist,
+      'album': track.album,
+      'duration_secs': track.durationSecs,
+      'yt_video_id': track.ytVideoId,
+    });
+    final res = await _dbWorker!.call('fetch_lyrics', {'arg': payload}) as String?;
+    if (res == null || res == '{}' || res.isEmpty) return null;
+    final map = jsonDecode(res) as Map<String, dynamic>;
+    if (!map.containsKey('lines')) return null;
+    return LyricsDocument.fromJson(map);
+  }
+
+  Future<ResolvedArtworkDto> resolveArtwork(TrackDto track) async {
+    final payload = jsonEncode({
+      'track_key': track.path,
+      'title': track.title,
+      'artist': track.artist,
+      'album': track.album,
+      'spotify_uri': track.spotifyUri,
+      'fallback_cover_url': track.coverUrl,
+    });
+    final res = await _dbWorker!.call('resolve_artwork', {'arg': payload}) as String?;
+    if (res == null || res.isEmpty) return const ResolvedArtworkDto();
+    return ResolvedArtworkDto.fromJson(jsonDecode(res) as Map<String, dynamic>);
+  }
+
+  Uint8List? pollAnimatedCoverFrame() {
+    final lenPtr = calloc<IntPtr>();
+    Pointer<Uint8> ptr = nullptr;
+    try {
+      ptr = _pollFrame(_handle, lenPtr);
+      final len = lenPtr.value;
+      if (ptr == nullptr || len <= 0) return null;
+      return Uint8List.fromList(ptr.asTypedList(len));
+    } finally {
+      if (ptr != nullptr && lenPtr.value > 0) {
+        _freeBytes(ptr, lenPtr.value);
+      }
+      calloc.free(lenPtr);
+    }
+  }
+
+  void setAnimatedCoverPaused(bool paused) => _setAnimPaused(_handle, paused);
+
+  MediaVisualSettingsDto getVisualSettings() {
+    final str = _takeString(_getVisualSettings(_handle), fallback: '{}');
+    return MediaVisualSettingsDto.fromJson(jsonDecode(str) as Map<String, dynamic>);
+  }
+
+  void saveVisualSettings(MediaVisualSettingsDto s) {
+    final ptr = jsonEncode(s.toJson()).toNativeUtf8();
+    try {
+      _saveVisualSettings(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  Future<List<ApiHealthItem>> checkApiHealth() async {
+    final res = await _dbWorker!.call('check_api_health', {}) as String?;
+    if (res == null) return [];
+    return (jsonDecode(res) as List<dynamic>)
+        .map((e) => ApiHealthItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  List<DebugLogEntry> getDebugLogs() {
+    final str = _takeString(_getDebugLogs(_handle), fallback: '[]');
+    return (jsonDecode(str) as List<dynamic>)
+        .map((e) => DebugLogEntry.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void clearDebugLogs() => _clearDebugLogs(_handle);
 
   void dispose() {
     _dbWorker?.dispose();

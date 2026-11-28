@@ -13,6 +13,8 @@ class SettingsScreen extends StatefulWidget {
   final PlaybackStateDto state;
   final ObTokens tokens;
   final ValueChanged<ObTokens>? onTokensChanged;
+  final MediaVisualSettingsDto? visualSettings;
+  final ValueChanged<MediaVisualSettingsDto>? onVisualSettingsChanged;
 
   const SettingsScreen({
     super.key,
@@ -20,6 +22,8 @@ class SettingsScreen extends StatefulWidget {
     required this.state,
     required this.tokens,
     this.onTokensChanged,
+    this.visualSettings,
+    this.onVisualSettingsChanged,
   });
 
   @override
@@ -32,12 +36,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   OnlineSettingsDto _online = const OnlineSettingsDto();
   int _cacheBytes = 0;
   final TextEditingController _hifiUrlCtrl = TextEditingController();
+  List<ApiHealthItem> _health = [];
+  List<DebugLogEntry> _logs = [];
+  bool _checkingHealth = false;
 
   @override
   void initState() {
     super.initState();
     _devices = widget.bridge.listDevices();
     _reloadOnline();
+    _logs = widget.bridge.getDebugLogs();
   }
 
   @override
@@ -484,6 +492,164 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: const Text('Add Instance'),
                     ),
                   ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Lyrics & Animated Artwork / Low-GPU Mode
+          if (widget.visualSettings != null)
+            _SectionCard(
+              tokens: tk,
+              telemetry: widget.bridge.telemetry,
+              title: 'Lyrics, Animated Covers & Low-GPU Mode',
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text('Animated Cover Priority: '),
+                      const SizedBox(width: 10),
+                      SegmentedButton<String>(
+                        segments: const [
+                          ButtonSegment(
+                              value: 'spotify_canvas_first', label: Text('Spotify Canvas First')),
+                          ButtonSegment(
+                              value: 'apple_music_first', label: Text('Apple Music First')),
+                        ],
+                        selected: {widget.visualSettings!.artworkPriority},
+                        onSelectionChanged: (s) {
+                          final vs = widget.visualSettings!;
+                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
+                            artworkPriority: s.first,
+                            lyricsOffsetMs: vs.lyricsOffsetMs,
+                            lowGpuMode: vs.lowGpuMode,
+                            autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
+                          ));
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: widget.visualSettings!.lowGpuMode,
+                        onChanged: (v) {
+                          final vs = widget.visualSettings!;
+                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
+                            artworkPriority: vs.artworkPriority,
+                            lyricsOffsetMs: vs.lyricsOffsetMs,
+                            lowGpuMode: v ?? false,
+                            autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
+                          ));
+                        },
+                      ),
+                      const Text('Low-GPU / Background Game Mode'),
+                      const SizedBox(width: 16),
+                      Checkbox(
+                        value: widget.visualSettings!.autoPauseGpuOnMinimize,
+                        onChanged: (v) {
+                          final vs = widget.visualSettings!;
+                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
+                            artworkPriority: vs.artworkPriority,
+                            lyricsOffsetMs: vs.lyricsOffsetMs,
+                            lowGpuMode: vs.lowGpuMode,
+                            autoPauseGpuOnMinimize: v ?? true,
+                          ));
+                        },
+                      ),
+                      const Text('Auto-pause GPU animations when minimized'),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 16),
+
+          // API Health & Debug Log Panel
+          _SectionCard(
+            tokens: tk,
+            telemetry: widget.bridge.telemetry,
+            title: 'API Health & Debug Logs',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    FilledButton.icon(
+                      onPressed: _checkingHealth
+                          ? null
+                          : () async {
+                              setState(() => _checkingHealth = true);
+                              final res = await widget.bridge.checkApiHealth();
+                              if (mounted) {
+                                setState(() {
+                                  _health = res;
+                                  _logs = widget.bridge.getDebugLogs();
+                                  _checkingHealth = false;
+                                });
+                              }
+                            },
+                      icon: const Icon(Icons.health_and_safety_rounded, size: 18),
+                      label: Text(_checkingHealth ? 'Checking...' : 'Check API Health'),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () => setState(() => _logs = widget.bridge.getDebugLogs()),
+                      child: const Text('Refresh Logs'),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () {
+                        widget.bridge.clearDebugLogs();
+                        setState(() => _logs = []);
+                      },
+                      child: const Text('Clear Logs'),
+                    ),
+                  ],
+                ),
+                if (_health.isNotEmpty) ...[
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: _health
+                        .map((h) => Chip(
+                              avatar: Icon(
+                                h.online ? Icons.check_circle : Icons.error_outline,
+                                size: 16,
+                                color: h.online ? Colors.greenAccent : Colors.redAccent,
+                              ),
+                              label: Text('${h.name} (${h.latencyMs}ms)'),
+                            ))
+                        .toList(),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Container(
+                  height: 140,
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: tk.bgBase,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: tk.borderSubtle),
+                  ),
+                  child: _logs.isEmpty
+                      ? Text('No debug log entries yet.',
+                          style: TextStyle(fontSize: 12, color: tk.textSecondary))
+                      : ListView.builder(
+                          itemCount: _logs.length,
+                          itemBuilder: (_, i) {
+                            final e = _logs[_logs.length - 1 - i];
+                            return Text(
+                              '[${e.timestamp}] ${e.level} (${e.component}): ${e.message}',
+                              style: TextStyle(fontSize: 11.5, color: tk.textSecondary),
+                            );
+                          },
+                        ),
                 ),
               ],
             ),
