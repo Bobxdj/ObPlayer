@@ -525,47 +525,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
             _SectionCard(
               tokens: tk,
               telemetry: widget.bridge.telemetry,
-              title: 'Lyrics, Animated Covers & Low-GPU Mode',
+              title: 'Lyrics, Animated Covers, Theater & Low-GPU Mode',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
+                  Wrap(
+                    spacing: 18,
+                    runSpacing: 12,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      const Text('Animated Cover Priority: '),
-                      const SizedBox(width: 10),
-                      SegmentedButton<String>(
-                        segments: const [
-                          ButtonSegment(
-                              value: 'spotify_canvas_first', label: Text('Spotify Canvas First')),
-                          ButtonSegment(
-                              value: 'apple_music_first', label: Text('Apple Music First')),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Animated Cover Priority: '),
+                          const SizedBox(width: 8),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                  value: 'spotify_canvas_first',
+                                  label: Text('Spotify Canvas First')),
+                              ButtonSegment(
+                                  value: 'apple_music_first', label: Text('Apple Music First')),
+                            ],
+                            selected: {widget.visualSettings!.artworkPriority},
+                            onSelectionChanged: (s) {
+                              widget.onVisualSettingsChanged?.call(
+                                widget.visualSettings!.copyWith(artworkPriority: s.first),
+                              );
+                            },
+                          ),
                         ],
-                        selected: {widget.visualSettings!.artworkPriority},
-                        onSelectionChanged: (s) {
-                          final vs = widget.visualSettings!;
-                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
-                            artworkPriority: s.first,
-                            lyricsOffsetMs: vs.lyricsOffsetMs,
-                            lowGpuMode: vs.lowGpuMode,
-                            autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
-                          ));
-                        },
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Fullscreen Lyrics Side: '),
+                          const SizedBox(width: 8),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'left', label: Text('Left')),
+                              ButtonSegment(value: 'center', label: Text('Center')),
+                              ButtonSegment(value: 'right', label: Text('Right')),
+                            ],
+                            selected: {widget.visualSettings!.lyricsAlignment},
+                            onSelectionChanged: (s) {
+                              widget.onVisualSettingsChanged?.call(
+                                widget.visualSettings!.copyWith(lyricsAlignment: s.first),
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('Theater Visualizer: '),
+                          const SizedBox(width: 8),
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(value: 'off', label: Text('Off')),
+                              ButtonSegment(value: 'spectrum', label: Text('Spectrum')),
+                              ButtonSegment(value: 'milkdrop', label: Text('MilkDrop')),
+                            ],
+                            selected: {widget.visualSettings!.theaterVisualizer},
+                            onSelectionChanged: (s) {
+                              widget.onVisualSettingsChanged?.call(
+                                widget.visualSettings!.copyWith(theaterVisualizer: s.first),
+                              );
+                            },
+                          ),
+                        ],
                       ),
                     ],
                   ),
                   const SizedBox(height: 10),
                   Row(
                     children: [
+                      Text('Lyrics Timing Offset (${widget.visualSettings!.lyricsOffsetMs} ms): '),
+                      Expanded(
+                        child: Slider(
+                          min: -1500,
+                          max: 1500,
+                          divisions: 60,
+                          value: widget.visualSettings!.lyricsOffsetMs.toDouble().clamp(-1500, 1500),
+                          onChanged: (v) {
+                            widget.onVisualSettingsChanged?.call(
+                              widget.visualSettings!.copyWith(lyricsOffsetMs: v.round()),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
                       Checkbox(
                         value: widget.visualSettings!.lowGpuMode,
                         onChanged: (v) {
-                          final vs = widget.visualSettings!;
-                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
-                            artworkPriority: vs.artworkPriority,
-                            lyricsOffsetMs: vs.lyricsOffsetMs,
-                            lowGpuMode: v ?? false,
-                            autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
-                          ));
+                          widget.onVisualSettingsChanged?.call(
+                            widget.visualSettings!.copyWith(lowGpuMode: v ?? false),
+                          );
                         },
                       ),
                       const Text('Low-GPU / Background Game Mode'),
@@ -573,13 +632,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Checkbox(
                         value: widget.visualSettings!.autoPauseGpuOnMinimize,
                         onChanged: (v) {
-                          final vs = widget.visualSettings!;
-                          widget.onVisualSettingsChanged?.call(MediaVisualSettingsDto(
-                            artworkPriority: vs.artworkPriority,
-                            lyricsOffsetMs: vs.lyricsOffsetMs,
-                            lowGpuMode: vs.lowGpuMode,
-                            autoPauseGpuOnMinimize: v ?? true,
-                          ));
+                          widget.onVisualSettingsChanged?.call(
+                            widget.visualSettings!.copyWith(autoPauseGpuOnMinimize: v ?? true),
+                          );
                         },
                       ),
                       const Text('Auto-pause GPU animations when minimized'),

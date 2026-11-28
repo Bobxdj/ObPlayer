@@ -46,18 +46,24 @@ impl ArtworkResolver {
         fallback_cover_url: Option<&str>,
         priority: &str,
     ) -> ResolvedArtworkDto {
-        let cached = db.get_cached_artwork(track_key).ok().flatten();
+        let cached = db
+            .get_cached_artwork(track_key)
+            .ok()
+            .flatten()
+            .filter(|c| c.apple_animated_url.is_some() || c.spotify_canvas_url.is_some());
         let art = if let Some(c) = cached {
             c
         } else {
-            let apple = self.fetch_apple_animated(db, logger, title, artist, album);
+            let (apple, boidu_static) = self.fetch_apple_animated(db, logger, title, artist, album);
             let canvas = self.fetch_spotify_canvas(logger, spotify_uri, title, artist);
             let dto = CachedArtworkDto {
                 apple_animated_url: apple,
                 spotify_canvas_url: canvas,
-                static_cover_url: fallback_cover_url.map(|s| s.to_string()),
+                static_cover_url: boidu_static.or_else(|| fallback_cover_url.map(|s| s.to_string())),
             };
-            let _ = db.put_cached_artwork(track_key, &dto);
+            if dto.apple_animated_url.is_some() || dto.spotify_canvas_url.is_some() {
+                let _ = db.put_cached_artwork(track_key, &dto);
+            }
             dto
         };
 
@@ -93,24 +99,40 @@ impl ArtworkResolver {
         title: &str,
         artist: &str,
         album: &str,
-    ) -> Option<String> {
-        let url = format!(
-            "https://artwork.boidu.dev/api/v1/artwork?s={}&a={}&al={}",
-            urlencoding::encode(title),
-            urlencoding::encode(artist),
-            urlencoding::encode(album)
-        );
-        if let Ok(resp) = self.http.get(&url).send() {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>() {
-                    if let Some(vid) = json
-                        .get("animatedUrl")
-                        .or_else(|| json.get("videoUrl"))
-                        .or_else(|| json.get("url"))
-                        .and_then(|v| v.as_str())
-                    {
-                        logger.log("INFO", "artwork", format!("Found Apple animated cover for '{title}'"));
-                        return Some(vid.to_string());
+    ) -> (Option<String>, Option<String>) {
+        // Real BetterLyrics Artwork API root endpoint: https://artwork.boidu.dev/?s=...&a=...
+        let urls = [
+            format!(
+                "https://artwork.boidu.dev/?s={}&a={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+            ),
+            format!(
+                "https://artwork.boidu.dev/?s={}&a={}&al={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+                urlencoding::encode(album)
+            ),
+        ];
+        for url in urls {
+            if let Ok(resp) = self.http.get(&url).send() {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>() {
+                        let vid = json
+                            .get("videoUrl")
+                            .or_else(|| json.get("videoUrlVertical"))
+                            .or_else(|| json.get("animated"))
+                            .or_else(|| json.get("animatedUrl"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let static_url = json
+                            .get("static")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        if vid.is_some() {
+                            logger.log("INFO", "artwork", format!("Found Apple animated cover for '{title}'"));
+                            return (vid, static_url);
+                        }
                     }
                 }
             }
@@ -118,7 +140,7 @@ impl ArtworkResolver {
 
         // Secondary helper: cache Apple Music token from am-mint.binimum.org/token
         let _token = self.get_or_refresh_binimum_token(db, logger);
-        None
+        (None, None)
     }
 
     fn get_or_refresh_binimum_token(&self, db: &LibraryDb, logger: &DebugLogger) -> Option<String> {
@@ -157,12 +179,12 @@ impl ArtworkResolver {
 
         let url = if let Some(tid) = track_id {
             format!(
-                "https://artwork.boidu.dev/api/v1/canvas?trackId={}",
+                "https://artwork.boidu.dev/canvas?id={}",
                 urlencoding::encode(tid)
             )
         } else {
             format!(
-                "https://artwork.boidu.dev/api/v1/canvas?s={}&a={}",
+                "https://artwork.boidu.dev/canvas?s={}&a={}",
                 urlencoding::encode(title),
                 urlencoding::encode(artist)
             )
@@ -174,7 +196,8 @@ impl ArtworkResolver {
         }
         let json: serde_json::Value = resp.json().ok()?;
         let canvas = json
-            .get("canvasUrl")
+            .get("videoUrl")
+            .or_else(|| json.get("canvasUrl"))
             .or_else(|| json.get("url"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
@@ -235,8 +258,8 @@ impl AnimatedCoverDecoder {
         let latest = Arc::clone(&self.latest_png);
 
         self.worker = Some(thread::spawn(move || {
-            let w: u32 = 256;
-            let h: u32 = 256;
+            let w: u32 = 480;
+            let h: u32 = 480;
             let frame_bytes = (w * h * 4) as usize;
             let mut buf = vec![0u8; frame_bytes];
 
@@ -250,7 +273,7 @@ impl AnimatedCoverDecoder {
                         "-i",
                         &url_owned,
                         "-vf",
-                        "scale=256:256:force_original_aspect_ratio=increase,crop=256:256,fps=20",
+                        "scale=480:480:force_original_aspect_ratio=increase,crop=480:480,fps=24",
                         "-f",
                         "rawvideo",
                         "-pix_fmt",
@@ -275,13 +298,14 @@ impl AnimatedCoverDecoder {
                         break;
                     }
                     if let Some(img) = ImageBuffer::<Rgba<u8>, _>::from_raw(w, h, buf.clone()) {
+                        let dyn_img = image::DynamicImage::ImageRgba8(img).into_rgb8();
                         let mut out = Cursor::new(Vec::new());
-                        if img.write_to(&mut out, ImageFormat::Png).is_ok() {
+                        if dyn_img.write_to(&mut out, ImageFormat::Jpeg).is_ok() {
                             *latest.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(out.into_inner());
                         }
                     }
-                    thread::sleep(Duration::from_millis(45));
+                    thread::sleep(Duration::from_millis(38));
                 }
 
                 let _ = child.kill();

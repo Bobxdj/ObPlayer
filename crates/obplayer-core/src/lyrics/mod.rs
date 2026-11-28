@@ -81,16 +81,22 @@ impl LyricsWaterfall {
         duration_secs: f64,
         yt_video_id: Option<&str>,
     ) -> Option<LyricsDocument> {
-        // 1. Check local SQLite lyrics_cache
+        // 1. Check local SQLite lyrics_cache (ignore empty docs)
         if let Ok(Some(cached_json)) = db.get_cached_lyrics(track_key) {
             if let Ok(doc) = serde_json::from_str::<LyricsDocument>(&cached_json) {
-                return Some(doc);
+                if !doc.lines.is_empty() {
+                    return Some(doc);
+                }
             }
         }
 
-        // 2. Primary: BetterLyrics (word-by-word rich sync)
+        // 2. Primary: BetterLyrics (word-by-word rich sync TTML)
         if let Some(doc) = self.fetch_better_lyrics(title, artist, album, duration_secs) {
-            logger.log("INFO", "lyrics", format!("BetterLyrics matched '{title}'"));
+            logger.log(
+                "INFO",
+                "lyrics",
+                format!("BetterLyrics matched '{title}' ({} lines)", doc.lines.len()),
+            );
             if let Ok(j) = serde_json::to_string(&doc) {
                 let _ = db.put_cached_lyrics(track_key, &j);
             }
@@ -131,40 +137,54 @@ impl LyricsWaterfall {
         duration_secs: f64,
     ) -> Option<LyricsDocument> {
         let dur = duration_secs.round() as u64;
-        let url = format!(
-            "https://lyrics-api.boidu.dev/getLyrics?s={}&a={}&al={}&d={}",
-            urlencoding::encode(title),
-            urlencoding::encode(artist),
-            urlencoding::encode(album),
-            dur
-        );
-        let resp = self.http.get(&url).send().ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let json: serde_json::Value = resp.json().ok()?;
-        if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()) {
-            let lines = parse_ttml_or_lrc(ttml);
-            if !lines.is_empty() {
-                let is_word = lines.iter().any(|l| !l.words.is_empty());
-                return Some(LyricsDocument {
-                    provider: "BetterLyrics".into(),
-                    is_word_synced: is_word,
-                    is_line_synced: true,
-                    lines,
-                });
+        // Try clean s+a first (boidu.dev caches by s+a without requiring X-API-Key), then full query
+        let urls = [
+            format!(
+                "https://lyrics-api.boidu.dev/getLyrics?s={}&a={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+            ),
+            format!(
+                "https://lyrics-api.boidu.dev/getLyrics?s={}&a={}&al={}&d={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+                urlencoding::encode(album),
+                dur
+            ),
+        ];
+        for url in urls {
+            let Ok(resp) = self.http.get(&url).send() else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
             }
-        }
-        if let Some(lrc) = json.get("lrc").and_then(|v| v.as_str()) {
-            let lines = parse_lrc(lrc);
-            if !lines.is_empty() {
-                let is_word = lines.iter().any(|l| !l.words.is_empty());
-                return Some(LyricsDocument {
-                    provider: "BetterLyrics".into(),
-                    is_word_synced: is_word,
-                    is_line_synced: true,
-                    lines,
-                });
+            let Ok(json) = resp.json::<serde_json::Value>() else {
+                continue;
+            };
+            if let Some(ttml) = json.get("ttml").and_then(|v| v.as_str()) {
+                let lines = parse_ttml_or_lrc(ttml);
+                if !lines.is_empty() {
+                    let is_word = lines.iter().any(|l| !l.words.is_empty());
+                    return Some(LyricsDocument {
+                        provider: "BetterLyrics".into(),
+                        is_word_synced: is_word,
+                        is_line_synced: true,
+                        lines,
+                    });
+                }
+            }
+            if let Some(lrc) = json.get("lrc").and_then(|v| v.as_str()) {
+                let lines = parse_lrc(lrc);
+                if !lines.is_empty() {
+                    let is_word = lines.iter().any(|l| !l.words.is_empty());
+                    return Some(LyricsDocument {
+                        provider: "BetterLyrics".into(),
+                        is_word_synced: is_word,
+                        is_line_synced: true,
+                        lines,
+                    });
+                }
             }
         }
         None
@@ -188,7 +208,12 @@ impl LyricsWaterfall {
                 urlencoding::encode(&q)
             )
         };
-        let resp = self.http.get(&url).send().ok()?;
+        let resp = self
+            .http
+            .get(&url)
+            .header("User-Agent", "SimpMusic/1.0")
+            .send()
+            .ok()?;
         if !resp.status().is_success() {
             return None;
         }
@@ -231,18 +256,27 @@ impl LyricsWaterfall {
         duration_secs: f64,
     ) -> Option<LyricsDocument> {
         let dur = duration_secs.round() as u64;
-        let url = format!(
-            "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
-            urlencoding::encode(title),
-            urlencoding::encode(artist),
-            urlencoding::encode(album),
-            dur
-        );
-        if let Ok(resp) = self.http.get(&url).send() {
-            if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>() {
-                    if let Some(doc) = parse_lrclib_item(&json) {
-                        return Some(doc);
+        let urls = [
+            format!(
+                "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+                urlencoding::encode(album),
+                dur
+            ),
+            format!(
+                "https://lrclib.net/api/get?track_name={}&artist_name={}",
+                urlencoding::encode(title),
+                urlencoding::encode(artist),
+            ),
+        ];
+        for url in urls {
+            if let Ok(resp) = self.http.get(&url).send() {
+                if resp.status().is_success() {
+                    if let Ok(json) = resp.json::<serde_json::Value>() {
+                        if let Some(doc) = parse_lrclib_item(&json) {
+                            return Some(doc);
+                        }
                     }
                 }
             }
@@ -468,6 +502,11 @@ fn parse_timestamp_ms(tag: &str) -> Option<u64> {
     let clean = tag.trim().trim_end_matches('s');
     let parts: Vec<&str> = clean.split(':').collect();
     match parts.len() {
+        // Bare seconds e.g. TTML begin="11.051"
+        1 => {
+            let secs: f64 = parts[0].parse().ok()?;
+            Some((secs * 1000.0).round() as u64)
+        }
         2 => {
             let mins: u64 = parts[0].parse().ok()?;
             let secs: f64 = parts[1].parse().ok()?;
@@ -498,6 +537,18 @@ mod tests {
         assert_eq!(lines[0].words[1].text, "world");
         assert_eq!(lines[0].words[0].end_ms, 11000);
         assert_eq!(lines[1].text, "Second line");
+    }
+
+    #[test]
+    fn parses_betterlyrics_ttml_word_sync() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body dur="6:01.025"><div><p begin="11.051" end="18.705"><span begin="11.051" end="11.207">Thought</span> <span begin="11.207" end="11.391">I</span></p></div></body></tt>"#;
+        let lines = parse_ttml_or_lrc(ttml);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].start_ms, 11051);
+        assert_eq!(lines[0].end_ms, 18705);
+        assert_eq!(lines[0].words.len(), 2);
+        assert_eq!(lines[0].words[0].text, "Thought");
+        assert_eq!(lines[0].words[1].text, "I");
     }
 
     #[test]

@@ -90,7 +90,7 @@ pub fn check_all_apis(hifi_urls: &[String]) -> Vec<ApiHealthItem> {
         ),
         (
             "Artwork API (boidu.dev)".to_string(),
-            "https://artwork.boidu.dev".to_string(),
+            "https://artwork.boidu.dev/health".to_string(),
         ),
         (
             "Apple Music Token (binimum)".to_string(),

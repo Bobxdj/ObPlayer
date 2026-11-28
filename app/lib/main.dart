@@ -225,12 +225,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         onToggleMiniPlayer: _toggleMiniPlayer,
         onToggleTheater: _toggleTheaterMode,
         onToggleLowGpu: () {
-          final next = MediaVisualSettingsDto(
-            artworkPriority: _visualSettings.artworkPriority,
-            lyricsOffsetMs: _visualSettings.lyricsOffsetMs,
-            lowGpuMode: !_visualSettings.lowGpuMode,
-            autoPauseGpuOnMinimize: _visualSettings.autoPauseGpuOnMinimize,
-          );
+          final next = _visualSettings.copyWith(lowGpuMode: !_visualSettings.lowGpuMode);
           _bridge?.saveVisualSettings(next);
           setState(() {
             _visualSettings = next;
@@ -285,6 +280,13 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                           state: _state,
                           tokens: tk,
                           visualSettings: _visualSettings,
+                          onVisualSettingsChanged: (next) {
+                            _bridge!.saveVisualSettings(next);
+                            setState(() {
+                              _visualSettings = next;
+                              _tokens = _tokens.copyWith(reduceEffects: next.lowGpuMode);
+                            });
+                          },
                           onExit: _toggleTheaterMode,
                         )
                       : Scaffold(

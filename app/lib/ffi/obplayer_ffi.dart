@@ -479,19 +479,43 @@ class MediaVisualSettingsDto {
   final int lyricsOffsetMs;
   final bool lowGpuMode;
   final bool autoPauseGpuOnMinimize;
+  final String lyricsAlignment; // 'right' | 'left' | 'center'
+  final String theaterVisualizer; // 'off' | 'milkdrop' | 'spectrum'
 
   const MediaVisualSettingsDto({
     this.artworkPriority = 'spotify_canvas_first',
     this.lyricsOffsetMs = 0,
     this.lowGpuMode = false,
     this.autoPauseGpuOnMinimize = true,
+    this.lyricsAlignment = 'right',
+    this.theaterVisualizer = 'off',
   });
+
+  MediaVisualSettingsDto copyWith({
+    String? artworkPriority,
+    int? lyricsOffsetMs,
+    bool? lowGpuMode,
+    bool? autoPauseGpuOnMinimize,
+    String? lyricsAlignment,
+    String? theaterVisualizer,
+  }) {
+    return MediaVisualSettingsDto(
+      artworkPriority: artworkPriority ?? this.artworkPriority,
+      lyricsOffsetMs: lyricsOffsetMs ?? this.lyricsOffsetMs,
+      lowGpuMode: lowGpuMode ?? this.lowGpuMode,
+      autoPauseGpuOnMinimize: autoPauseGpuOnMinimize ?? this.autoPauseGpuOnMinimize,
+      lyricsAlignment: lyricsAlignment ?? this.lyricsAlignment,
+      theaterVisualizer: theaterVisualizer ?? this.theaterVisualizer,
+    );
+  }
 
   factory MediaVisualSettingsDto.fromJson(Map<String, dynamic> j) => MediaVisualSettingsDto(
         artworkPriority: j['artwork_priority'] as String? ?? 'spotify_canvas_first',
         lyricsOffsetMs: (j['lyrics_offset_ms'] as num?)?.toInt() ?? 0,
         lowGpuMode: j['low_gpu_mode'] as bool? ?? false,
         autoPauseGpuOnMinimize: j['auto_pause_gpu_on_minimize'] as bool? ?? true,
+        lyricsAlignment: j['lyrics_alignment'] as String? ?? 'right',
+        theaterVisualizer: j['theater_visualizer'] as String? ?? 'off',
       );
 
   Map<String, dynamic> toJson() => {
@@ -499,6 +523,8 @@ class MediaVisualSettingsDto {
         'lyrics_offset_ms': lyricsOffsetMs,
         'low_gpu_mode': lowGpuMode,
         'auto_pause_gpu_on_minimize': autoPauseGpuOnMinimize,
+        'lyrics_alignment': lyricsAlignment,
+        'theater_visualizer': theaterVisualizer,
       };
 }
 

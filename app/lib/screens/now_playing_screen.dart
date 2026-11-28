@@ -161,12 +161,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                   divisions: 60,
                   value: vs.lyricsOffsetMs.toDouble().clamp(-1500, 1500),
                   onChanged: (v) {
-                    widget.onVisualSettingsChanged(MediaVisualSettingsDto(
-                      artworkPriority: vs.artworkPriority,
-                      lyricsOffsetMs: v.round(),
-                      lowGpuMode: vs.lowGpuMode,
-                      autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
-                    ));
+                    widget.onVisualSettingsChanged(vs.copyWith(lyricsOffsetMs: v.round()));
                   },
                 ),
               ),
@@ -174,12 +169,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                 selected: vs.lowGpuMode,
                 label: const Text('Low-GPU / Game Mode'),
                 onSelected: (sel) {
-                  widget.onVisualSettingsChanged(MediaVisualSettingsDto(
-                    artworkPriority: vs.artworkPriority,
-                    lyricsOffsetMs: vs.lyricsOffsetMs,
-                    lowGpuMode: sel,
-                    autoPauseGpuOnMinimize: vs.autoPauseGpuOnMinimize,
-                  ));
+                  widget.onVisualSettingsChanged(vs.copyWith(lowGpuMode: sel));
                 },
               ),
             ],
