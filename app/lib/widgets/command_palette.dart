@@ -9,6 +9,7 @@ class CommandPaletteDialog extends StatefulWidget {
   final ValueChanged<int> onNavigateTab;
   final VoidCallback onToggleMiniPlayer;
   final VoidCallback onToggleLowGpu;
+  final VoidCallback onToggleTheater;
 
   const CommandPaletteDialog({
     super.key,
@@ -17,6 +18,7 @@ class CommandPaletteDialog extends StatefulWidget {
     required this.onNavigateTab,
     required this.onToggleMiniPlayer,
     required this.onToggleLowGpu,
+    required this.onToggleTheater,
   });
 
   @override
@@ -54,6 +56,7 @@ class _CommandPaletteDialogState extends State<CommandPaletteDialog> {
     final actions = <(String, IconData, VoidCallback)>[
       ('Toggle Play / Pause', Icons.play_arrow_rounded, () => widget.bridge.sendCommand({'cmd': 'toggle_play_pause'})),
       ('Next Track', Icons.skip_next_rounded, () => widget.bridge.sendCommand({'cmd': 'next'})),
+      ('Toggle Theater Mode', Icons.theater_comedy_rounded, widget.onToggleTheater),
       ('Toggle Mini-Player', Icons.picture_in_picture_alt_rounded, widget.onToggleMiniPlayer),
       ('Toggle Low-GPU / Game Mode', Icons.speed_rounded, widget.onToggleLowGpu),
       ('Go to Library', Icons.library_music_rounded, () => widget.onNavigateTab(0)),

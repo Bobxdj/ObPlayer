@@ -10,12 +10,14 @@ class PlayerBar extends StatefulWidget {
   final ObPlayerBridge bridge;
   final PlaybackStateDto state;
   final ObTokens tokens;
+  final VoidCallback? onOpenTheater;
 
   const PlayerBar({
     super.key,
     required this.bridge,
     required this.state,
     required this.tokens,
+    this.onOpenTheater,
   });
 
   @override
@@ -186,6 +188,12 @@ class _PlayerBarState extends State<PlayerBar> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (widget.onOpenTheater != null)
+                  IconButton(
+                    tooltip: 'Theater Mode',
+                    icon: Icon(Icons.theater_comedy_rounded, size: 18, color: tk.textSecondary),
+                    onPressed: widget.onOpenTheater,
+                  ),
                 PopupMenuButton<String>(
                   tooltip: 'Sleep Timer',
                   icon: Icon(

@@ -8,6 +8,8 @@ import 'screens/library_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/playlists_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/theater_screen.dart';
+import 'theme/accent_extractor.dart';
 import 'theme/ob_tokens.dart';
 import 'widgets/ambient_backdrop.dart';
 import 'widgets/command_palette.dart';
@@ -37,6 +39,8 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   DesktopSettingsDto _desktopSettings = const DesktopSettingsDto();
   int _navIndex = 0;
   bool _miniPlayer = false;
+  bool _theaterMode = false;
+  String? _lastAccentPath;
   int? _lastNotifiedTrackId;
   bool? _lastNotifiedPlaying;
   bool _scrobbledCurrent = false;
@@ -151,6 +155,10 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
   void _syncIntegrations(PlaybackStateDto st) {
     final cur = st.currentTrack;
     if (cur == null) return;
+    if (cur.path != _lastAccentPath) {
+      _lastAccentPath = cur.path;
+      _updateDynamicAccent(cur.path);
+    }
     final trackChanged = cur.id != _lastNotifiedTrackId;
     final playChanged = st.isPlaying != _lastNotifiedPlaying;
     if (trackChanged) {
@@ -172,10 +180,30 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
     }
   }
 
+  Future<void> _updateDynamicAccent(String path) async {
+    final bytes = await _bridge?.loadThumbnail(path, maxDim: 128);
+    if (bytes == null) return;
+    final extracted = await extractAccentColor(bytes);
+    if (extracted != null && mounted && _lastAccentPath == path) {
+      setState(() => _tokens = _tokens.copyWith(accent: extracted));
+    }
+  }
+
   void _toggleMiniPlayer() {
     final next = !_miniPlayer;
+    if (next) _theaterMode = false;
     _bridge?.setMiniPlayer(next);
     setState(() => _miniPlayer = next);
+  }
+
+  void _toggleTheaterMode() {
+    if (_miniPlayer) {
+      _bridge?.setMiniPlayer(false);
+    }
+    setState(() {
+      _miniPlayer = false;
+      _theaterMode = !_theaterMode;
+    });
   }
 
   void _openCommandPalette() {
@@ -186,8 +214,12 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
       builder: (_) => CommandPaletteDialog(
         bridge: _bridge!,
         tokens: _tokens,
-        onNavigateTab: (idx) => setState(() => _navIndex = idx),
+        onNavigateTab: (idx) => setState(() {
+          _theaterMode = false;
+          _navIndex = idx;
+        }),
         onToggleMiniPlayer: _toggleMiniPlayer,
+        onToggleTheater: _toggleTheaterMode,
         onToggleLowGpu: () {
           final next = MediaVisualSettingsDto(
             artworkPriority: _visualSettings.artworkPriority,
@@ -216,142 +248,160 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
 
   @override
   Widget build(BuildContext context) {
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openCommandPalette,
-        const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true):
-            _toggleMiniPlayer,
-      },
-      child: Focus(
-        autofocus: true,
-        child: MaterialApp(
-          navigatorKey: _navKey,
-          title: 'ObPlayer',
-          debugShowCheckedModeBanner: false,
-          theme: _tokens.toThemeData(),
-          home: _miniPlayer && _bridge != null
-              ? MiniPlayerBar(
-                  bridge: _bridge!,
-                  state: _state,
-                  tokens: _tokens,
-                  onExpand: _toggleMiniPlayer,
-                )
-              : Scaffold(
-                  body: _initError != null
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Text('Failed to load obplayer_ffi.dll:\n$_initError'),
-                          ),
+    return TweenAnimationBuilder<Color?>(
+      tween: ColorTween(end: _tokens.accent),
+      duration: _tokens.reduceMotion ? Duration.zero : const Duration(milliseconds: 600),
+      curve: ObTokens.smoothCurve,
+      builder: (context, animatedAccent, _) {
+        final tk = _tokens.copyWith(accent: animatedAccent ?? _tokens.accent);
+        return CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.keyK, control: true): _openCommandPalette,
+            const SingleActivator(LogicalKeyboardKey.keyM, control: true, shift: true):
+                _toggleMiniPlayer,
+            const SingleActivator(LogicalKeyboardKey.keyT, control: true): _toggleTheaterMode,
+          },
+          child: Focus(
+            autofocus: true,
+            child: MaterialApp(
+              navigatorKey: _navKey,
+              title: 'ObPlayer',
+              debugShowCheckedModeBanner: false,
+              theme: tk.toThemeData(),
+              home: _miniPlayer && _bridge != null
+                  ? MiniPlayerBar(
+                      bridge: _bridge!,
+                      state: _state,
+                      tokens: tk,
+                      onExpand: _toggleMiniPlayer,
+                    )
+                  : _theaterMode && _bridge != null
+                      ? TheaterScreen(
+                          bridge: _bridge!,
+                          state: _state,
+                          tokens: tk,
+                          visualSettings: _visualSettings,
+                          onExit: _toggleTheaterMode,
                         )
-                      : _bridge == null
-                          ? const Center(child: CircularProgressIndicator())
-                          : Stack(
-                              children: [
-                                Positioned.fill(
-                                  child: AmbientBackdrop(
-                                    telemetry: _bridge!.telemetry,
-                                    tokens: _tokens,
+                      : Scaffold(
+                          body: _initError != null
+                              ? Center(
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text('Failed to load obplayer_ffi.dll:\n$_initError'),
                                   ),
-                                ),
-                                Column(
-                                  children: [
-                                    if (_state.statusMessage != null)
-                                      Container(
-                                        width: double.infinity,
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 16, vertical: 6),
-                                        color: _tokens.accent.withValues(alpha: 0.2),
-                                        child: Text(
-                                          _state.statusMessage!,
-                                          style: TextStyle(
-                                              fontSize: 12, color: _tokens.textPrimary),
+                                )
+                              : _bridge == null
+                                  ? const Center(child: CircularProgressIndicator())
+                                  : Stack(
+                                      children: [
+                                        Positioned.fill(
+                                          child: AmbientBackdrop(
+                                            telemetry: _bridge!.telemetry,
+                                            tokens: tk,
+                                          ),
                                         ),
-                                      ),
-                                    Expanded(
-                                      child: Row(
-                                        children: [
-                                          _Sidebar(
-                                            tokens: _tokens,
-                                            selectedIndex: _navIndex,
-                                            onSelect: (i) => setState(() => _navIndex = i),
-                                            onOpenPalette: _openCommandPalette,
-                                            onToggleMini: _toggleMiniPlayer,
-                                            onHideToTray: () => _bridge?.hideToTray(),
-                                          ),
-                                          Expanded(
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(milliseconds: 180),
-                                              child: switch (_navIndex) {
-                                                0 => LibraryScreen(
-                                                    key: const ValueKey('lib'),
-                                                    bridge: _bridge!,
-                                                    state: _state,
-                                                    tokens: _tokens,
+                                        Column(
+                                          children: [
+                                            if (_state.statusMessage != null)
+                                              Container(
+                                                width: double.infinity,
+                                                padding: const EdgeInsets.symmetric(
+                                                    horizontal: 16, vertical: 6),
+                                                color: tk.accent.withValues(alpha: 0.2),
+                                                child: Text(
+                                                  _state.statusMessage!,
+                                                  style: TextStyle(
+                                                      fontSize: 12, color: tk.textPrimary),
+                                                ),
+                                              ),
+                                            Expanded(
+                                              child: Row(
+                                                children: [
+                                                  _Sidebar(
+                                                    tokens: tk,
+                                                    selectedIndex: _navIndex,
+                                                    onSelect: (i) => setState(() => _navIndex = i),
+                                                    onOpenPalette: _openCommandPalette,
+                                                    onToggleMini: _toggleMiniPlayer,
+                                                    onHideToTray: () => _bridge?.hideToTray(),
                                                   ),
-                                                1 => NowPlayingScreen(
-                                                    key: const ValueKey('now_playing'),
-                                                    bridge: _bridge!,
-                                                    state: _state,
-                                                    tokens: _tokens,
-                                                    visualSettings: _visualSettings,
-                                                    onVisualSettingsChanged: (next) {
-                                                      _bridge!.saveVisualSettings(next);
-                                                      setState(() {
-                                                        _visualSettings = next;
-                                                        _tokens = _tokens.copyWith(
-                                                          reduceEffects: next.lowGpuMode,
-                                                        );
-                                                      });
-                                                    },
+                                                  Expanded(
+                                                    child: AnimatedSwitcher(
+                                                      duration: const Duration(milliseconds: 180),
+                                                      child: switch (_navIndex) {
+                                                        0 => LibraryScreen(
+                                                            key: const ValueKey('lib'),
+                                                            bridge: _bridge!,
+                                                            state: _state,
+                                                            tokens: tk,
+                                                          ),
+                                                        1 => NowPlayingScreen(
+                                                            key: const ValueKey('now_playing'),
+                                                            bridge: _bridge!,
+                                                            state: _state,
+                                                            tokens: tk,
+                                                            visualSettings: _visualSettings,
+                                                            onVisualSettingsChanged: (next) {
+                                                              _bridge!.saveVisualSettings(next);
+                                                              setState(() {
+                                                                _visualSettings = next;
+                                                                _tokens = _tokens.copyWith(
+                                                                  reduceEffects: next.lowGpuMode,
+                                                                );
+                                                              });
+                                                            },
+                                                          ),
+                                                        2 => PlaylistsScreen(
+                                                            key: const ValueKey('playlists'),
+                                                            bridge: _bridge!,
+                                                            tokens: tk,
+                                                          ),
+                                                        3 => _QueueView(
+                                                            key: const ValueKey('queue'),
+                                                            bridge: _bridge!,
+                                                            state: _state,
+                                                            tokens: tk,
+                                                          ),
+                                                        _ => SettingsScreen(
+                                                            key: const ValueKey('settings'),
+                                                            bridge: _bridge!,
+                                                            state: _state,
+                                                            tokens: tk,
+                                                            onTokensChanged: (next) =>
+                                                                setState(() => _tokens = next),
+                                                            visualSettings: _visualSettings,
+                                                            onVisualSettingsChanged: (next) {
+                                                              _bridge!.saveVisualSettings(next);
+                                                              setState(() {
+                                                                _visualSettings = next;
+                                                                _tokens = _tokens.copyWith(
+                                                                  reduceEffects: next.lowGpuMode,
+                                                                );
+                                                              });
+                                                            },
+                                                          ),
+                                                      },
+                                                    ),
                                                   ),
-                                                2 => PlaylistsScreen(
-                                                    key: const ValueKey('playlists'),
-                                                    bridge: _bridge!,
-                                                    tokens: _tokens,
-                                                  ),
-                                                3 => _QueueView(
-                                                    key: const ValueKey('queue'),
-                                                    bridge: _bridge!,
-                                                    state: _state,
-                                                    tokens: _tokens,
-                                                  ),
-                                                _ => SettingsScreen(
-                                                    key: const ValueKey('settings'),
-                                                    bridge: _bridge!,
-                                                    state: _state,
-                                                    tokens: _tokens,
-                                                    onTokensChanged: (next) =>
-                                                        setState(() => _tokens = next),
-                                                    visualSettings: _visualSettings,
-                                                    onVisualSettingsChanged: (next) {
-                                                      _bridge!.saveVisualSettings(next);
-                                                      setState(() {
-                                                        _visualSettings = next;
-                                                        _tokens = _tokens.copyWith(
-                                                          reduceEffects: next.lowGpuMode,
-                                                        );
-                                                      });
-                                                    },
-                                                  ),
-                                              },
+                                                ],
+                                              ),
                                             ),
-                                          ),
-                                        ],
-                                      ),
+                                            PlayerBar(
+                                              bridge: _bridge!,
+                                              state: _state,
+                                              tokens: tk,
+                                              onOpenTheater: _toggleTheaterMode,
+                                            ),
+                                          ],
+                                        ),
+                                      ],
                                     ),
-                                    PlayerBar(
-                                      bridge: _bridge!,
-                                      state: _state,
-                                      tokens: _tokens,
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                ),
-        ),
-      ),
+                        ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
