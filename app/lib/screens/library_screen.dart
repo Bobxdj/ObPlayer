@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../ffi/obplayer_ffi.dart';
 import '../theme/ob_tokens.dart';
@@ -25,6 +26,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
   bool _busy = false;
   String? _status;
   OnlineSettingsDto _onlineSettings = const OnlineSettingsDto();
+  final Map<String, Uint8List?> _thumbCache = {};
+  final Set<String> _pendingThumbs = {};
+
+  void _requestThumb(TrackDto track) {
+    final key = track.path;
+    if (_thumbCache.containsKey(key) || _pendingThumbs.contains(key)) return;
+    _pendingThumbs.add(key);
+    widget.bridge.loadThumbnail(key, maxDim: 96).then((bytes) {
+      _pendingThumbs.remove(key);
+      if (!mounted) return;
+      if (_thumbCache.length > 300) {
+        _thumbCache.remove(_thumbCache.keys.first);
+      }
+      setState(() => _thumbCache[key] = bytes);
+    });
+  }
 
   @override
   void initState() {
@@ -607,15 +624,53 @@ class _LibraryScreenState extends State<LibraryScreen> {
                               ),
                               child: Row(
                                 children: [
-                                  SizedBox(
-                                    width: 32,
-                                    child: Text(
-                                      isCurrent ? '▶' : '${index + 1}',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: isCurrent ? tk.accent : tk.textSecondary,
-                                      ),
-                                    ),
+                                  Builder(
+                                    builder: (context) {
+                                      _requestThumb(t);
+                                      final bytes = _thumbCache[t.path];
+                                      return Container(
+                                        width: 40,
+                                        height: 40,
+                                        margin: const EdgeInsets.only(right: 12),
+                                        decoration: BoxDecoration(
+                                          color: tk.bgSurface,
+                                          borderRadius: BorderRadius.circular(6),
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        child: Stack(
+                                          fit: StackFit.expand,
+                                          children: [
+                                            if (bytes != null)
+                                              Image.memory(bytes, fit: BoxFit.cover)
+                                            else if (t.coverUrl != null && t.coverUrl!.isNotEmpty)
+                                              Image.network(
+                                                t.coverUrl!,
+                                                fit: BoxFit.cover,
+                                                errorBuilder: (_, _, _) => Icon(
+                                                  Icons.music_note_rounded,
+                                                  size: 18,
+                                                  color: tk.textSecondary,
+                                                ),
+                                              )
+                                            else
+                                              Icon(
+                                                Icons.music_note_rounded,
+                                                size: 18,
+                                                color: tk.textSecondary,
+                                              ),
+                                            if (isCurrent)
+                                              Container(
+                                                color: Colors.black.withValues(alpha: 0.48),
+                                                child: Icon(
+                                                  Icons.graphic_eq_rounded,
+                                                  size: 18,
+                                                  color: tk.accent,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      );
+                                    },
                                   ),
                                   Expanded(
                                     flex: 3,
