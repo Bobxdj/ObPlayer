@@ -4,7 +4,7 @@ use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -231,6 +231,9 @@ pub struct AnimatedCoverDecoder {
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     active_url: Mutex<Option<String>>,
+    active_quality: Mutex<String>,
+    frame_seq: Arc<AtomicU64>,
+    last_polled_seq: AtomicU64,
 }
 
 impl AnimatedCoverDecoder {
@@ -240,7 +243,17 @@ impl AnimatedCoverDecoder {
             stop_flag: Arc::new(AtomicBool::new(false)),
             worker: None,
             active_url: Mutex::new(None),
+            active_quality: Mutex::new("medium".to_string()),
+            frame_seq: Arc::new(AtomicU64::new(0)),
+            last_polled_seq: AtomicU64::new(0),
         }
+    }
+
+    pub fn active_url(&self) -> Option<String> {
+        self.active_url
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn stop(&mut self) {
@@ -250,22 +263,52 @@ impl AnimatedCoverDecoder {
         }
         *self.latest_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.active_url.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.frame_seq.store(0, Ordering::Release);
+        self.last_polled_seq.store(0, Ordering::Relaxed);
     }
 
-    pub fn start(&mut self, url: &str) {
+    pub fn start(&mut self, url: &str, quality: &str, logger: &DebugLogger) {
+        let norm_quality = match quality {
+            "low" | "medium" | "high" => quality,
+            _ => "medium",
+        };
         {
-            let cur = self.active_url.lock().unwrap_or_else(|e| e.into_inner());
-            if cur.as_deref() == Some(url) && self.worker.is_some() {
+            let cur_url = self.active_url.lock().unwrap_or_else(|e| e.into_inner());
+            let cur_q = self.active_quality.lock().unwrap_or_else(|e| e.into_inner());
+            if cur_url.as_deref() == Some(url)
+                && cur_q.as_str() == norm_quality
+                && self.worker.is_some()
+            {
                 return;
             }
         }
         self.stop();
         self.stop_flag.store(false, Ordering::SeqCst);
         *self.active_url.lock().unwrap_or_else(|e| e.into_inner()) = Some(url.to_string());
+        *self.active_quality.lock().unwrap_or_else(|e| e.into_inner()) = norm_quality.to_string();
+
+        let (vf_filter, q_val) = match norm_quality {
+            "low" => (
+                "scale=720:720:force_original_aspect_ratio=increase:flags=lanczos,crop=720:720,fps=24",
+                "5",
+            ),
+            "high" => (
+                "scale=1440:1440:force_original_aspect_ratio=increase:flags=lanczos,crop=1440:1440,fps=30",
+                "1",
+            ),
+            _ => (
+                "scale=1080:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1080,fps=24",
+                "2",
+            ),
+        };
 
         let url_owned = url.to_string();
+        let vf_owned = vf_filter.to_string();
+        let q_owned = q_val.to_string();
         let stop = Arc::clone(&self.stop_flag);
         let latest = Arc::clone(&self.latest_png);
+        let frame_seq = Arc::clone(&self.frame_seq);
+        let logger_owned = logger.clone();
 
         self.worker = Some(thread::spawn(move || {
             let input_source = if url_owned.starts_with("http://") || url_owned.starts_with("https://") {
@@ -287,11 +330,11 @@ impl AnimatedCoverDecoder {
                     "-i",
                     &input_source,
                     "-vf",
-                    "scale=1080:1080:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1080,fps=24",
+                    &vf_owned,
                     "-c:v",
                     "mjpeg",
                     "-q:v",
-                    "2",
+                    &q_owned,
                     "-f",
                     "image2pipe",
                     "-",
@@ -305,7 +348,10 @@ impl AnimatedCoverDecoder {
                 }
                 let mut child: Child = match cmd.spawn() {
                     Ok(c) => c,
-                    Err(_) => break,
+                    Err(e) => {
+                        logger_owned.log("WARN", "artwork", format!("ffmpeg not found on PATH: {e}"));
+                        break;
+                    }
                 };
 
                 let Some(mut stdout) = child.stdout.take() else {
@@ -333,6 +379,7 @@ impl AnimatedCoverDecoder {
                             let frame = stream_buf[..end].to_vec();
                             stream_buf.drain(..end);
                             *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
+                            frame_seq.fetch_add(1, Ordering::Release);
                         } else {
                             break;
                         }
@@ -353,10 +400,19 @@ impl AnimatedCoverDecoder {
     }
 
     pub fn latest_frame_png(&self) -> Option<Vec<u8>> {
-        self.latest_png
+        let seq = self.frame_seq.load(Ordering::Acquire);
+        if seq == 0 || seq == self.last_polled_seq.load(Ordering::Relaxed) {
+            return None;
+        }
+        let frame = self
+            .latest_png
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        if frame.is_some() {
+            self.last_polled_seq.store(seq, Ordering::Relaxed);
+        }
+        frame
     }
 }
 

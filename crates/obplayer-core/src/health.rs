@@ -1,7 +1,7 @@
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,15 +22,16 @@ pub struct ApiHealthItem {
     pub detail: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct DebugLogger {
-    entries: Mutex<VecDeque<DebugLogEntry>>,
+    entries: Arc<Mutex<VecDeque<DebugLogEntry>>>,
     max_entries: usize,
 }
 
 impl DebugLogger {
     pub fn new(max_entries: usize) -> Self {
         Self {
-            entries: Mutex::new(VecDeque::with_capacity(max_entries)),
+            entries: Arc::new(Mutex::new(VecDeque::with_capacity(max_entries))),
             max_entries,
         }
     }

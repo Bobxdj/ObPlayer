@@ -173,6 +173,8 @@ pub struct MediaVisualSettingsDto {
     pub lyrics_alignment: String, // "right" | "left" | "center"
     #[serde(default = "default_theater_viz")]
     pub theater_visualizer: String, // "off" | "milkdrop" | "spectrum"
+    #[serde(default = "default_cover_quality")]
+    pub cover_quality: String, // "low" | "medium" | "high"
 }
 
 fn default_lyrics_align() -> String {
@@ -181,6 +183,10 @@ fn default_lyrics_align() -> String {
 
 fn default_theater_viz() -> String {
     "off".to_string()
+}
+
+fn default_cover_quality() -> String {
+    "medium".to_string()
 }
 
 impl Default for MediaVisualSettingsDto {
@@ -192,6 +198,7 @@ impl Default for MediaVisualSettingsDto {
             auto_pause_gpu_on_minimize: true,
             lyrics_alignment: default_lyrics_align(),
             theater_visualizer: default_theater_viz(),
+            cover_quality: default_cover_quality(),
         }
     }
 }
@@ -1351,5 +1358,23 @@ mod tests {
         assert!((loaded.position_secs - 42.5).abs() < 0.01);
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn visual_settings_legacy_json_defaults_cover_quality() {
+        let legacy = r#"{
+            "artwork_priority": "apple_music_first",
+            "lyrics_offset_ms": -250,
+            "low_gpu_mode": false,
+            "auto_pause_gpu_on_minimize": true,
+            "lyrics_alignment": "left",
+            "theater_visualizer": "milkdrop"
+        }"#;
+        let parsed: MediaVisualSettingsDto = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.artwork_priority, "apple_music_first");
+        assert_eq!(parsed.lyrics_offset_ms, -250);
+        assert_eq!(parsed.lyrics_alignment, "left");
+        assert_eq!(parsed.theater_visualizer, "milkdrop");
+        assert_eq!(parsed.cover_quality, "medium");
     }
 }

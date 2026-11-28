@@ -556,6 +556,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ],
                       ),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text('Cover Quality: '),
+                              const SizedBox(width: 8),
+                              SegmentedButton<String>(
+                                segments: const [
+                                  ButtonSegment(value: 'low', label: Text('Low')),
+                                  ButtonSegment(value: 'medium', label: Text('Medium')),
+                                  ButtonSegment(value: 'high', label: Text('High')),
+                                ],
+                                selected: {widget.visualSettings!.coverQuality},
+                                onSelectionChanged: (s) {
+                                  widget.onVisualSettingsChanged?.call(
+                                    widget.visualSettings!.copyWith(coverQuality: s.first),
+                                  );
+                                },
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Higher quality looks sharper but uses more GPU/CPU.',
+                            style: TextStyle(fontSize: 11, color: tk.textSecondary),
+                          ),
+                        ],
+                      ),
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [

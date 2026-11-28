@@ -87,15 +87,22 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     if (widget.state.currentTrack?.path != _loadedKey) {
       _liked = false;
       _scrubRatio = null;
-      _loadForTrack();
+      _loadForTrack(resetVisual: true);
     }
     if (widget.visualSettings.lowGpuMode != oldWidget.visualSettings.lowGpuMode) {
       _startAnimPoller();
     }
-    if (widget.visualSettings.artworkPriority != oldWidget.visualSettings.artworkPriority) {
-      _loadForTrack();
+    if (widget.visualSettings.artworkPriority != oldWidget.visualSettings.artworkPriority ||
+        widget.visualSettings.coverQuality != oldWidget.visualSettings.coverQuality) {
+      _loadForTrack(resetVisual: false);
     }
   }
+
+  int _staticMaxDimForQuality(String quality) => switch (quality) {
+        'low' => 1024,
+        'high' => 2400,
+        _ => 2048,
+      };
 
   void _onPointerActivity() {
     if (!_uiVisible) {
@@ -137,18 +144,21 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     });
   }
 
-  Future<void> _loadForTrack() async {
+  Future<void> _loadForTrack({bool resetVisual = true}) async {
     final track = widget.state.currentTrack;
     if (track == null) return;
     _loadedKey = track.path;
-    _lastActiveLine = -1;
-    setState(() {
-      _loadingMeta = true;
-      _animFrame = null;
-    });
+    final maxDim = _staticMaxDimForQuality(widget.visualSettings.coverQuality);
+    if (resetVisual) {
+      _lastActiveLine = -1;
+      setState(() {
+        _loadingMeta = true;
+        _animFrame = null;
+      });
+    }
 
-    final thumbFuture = widget.bridge.loadThumbnail(track.path, maxDim: 1024);
-    final lyricsFuture = widget.bridge.fetchLyrics(track);
+    final thumbFuture = widget.bridge.loadThumbnail(track.path, maxDim: maxDim);
+    final lyricsFuture = resetVisual ? widget.bridge.fetchLyrics(track) : Future.value(_lyrics);
     final artFuture = widget.bridge.resolveArtwork(track);
 
     final thumb = await thumbFuture;
@@ -163,9 +173,11 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     final art = await artFuture;
     if (!mounted || _loadedKey != track.path) return;
 
-    _lineKeys
-      ..clear()
-      ..addAll(List.generate(lyrics?.lines.length ?? 0, (_) => GlobalKey()));
+    if (resetVisual) {
+      _lineKeys
+        ..clear()
+        ..addAll(List.generate(lyrics?.lines.length ?? 0, (_) => GlobalKey()));
+    }
 
     setState(() {
       _staticCover = thumb;
@@ -178,7 +190,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     final queue = widget.state.queue;
     final nextIdx = (widget.state.queueIndex ?? -1) + 1;
     if (nextIdx >= 0 && nextIdx < queue.length) {
-      unawaited(widget.bridge.loadThumbnail(queue[nextIdx].path, maxDim: 1024));
+      unawaited(widget.bridge.loadThumbnail(queue[nextIdx].path, maxDim: maxDim));
     }
   }
 
@@ -272,6 +284,27 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
                       widget.onVisualSettingsChanged(vs.copyWith(artworkPriority: s.first));
                       setLocal(() {});
                     },
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('Cover Quality',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  SegmentedButton<String>(
+                    segments: const [
+                      ButtonSegment(value: 'low', label: Text('Low')),
+                      ButtonSegment(value: 'medium', label: Text('Medium')),
+                      ButtonSegment(value: 'high', label: Text('High')),
+                    ],
+                    selected: {vs.coverQuality},
+                    onSelectionChanged: (s) {
+                      widget.onVisualSettingsChanged(vs.copyWith(coverQuality: s.first));
+                      setLocal(() {});
+                    },
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Higher quality looks sharper but uses more GPU/CPU.',
+                    style: TextStyle(fontSize: 11, color: Colors.white60),
                   ),
                   const SizedBox(height: 12),
                   const Text('Visualizer Overlay',
@@ -420,7 +453,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
                         left: 0,
                         top: 0,
                         bottom: 0,
-                        width: vw * 0.57,
+                        width: vw * 0.65,
                         child: _buildFeatheredLeftCover(lowGpu),
                       ),
 
@@ -438,16 +471,34 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
                           ),
                         ),
 
-                      // 3. Right-Half Lyrics / Queue Column with Progressive Edge Blur
+                      // 3. Right-Half Lyrics / Queue Column (clean unboxed scrolling container)
                       Positioned(
                         left: vw * 0.47,
                         top: 0,
                         bottom: 0,
-                        width: (vw * 0.43).clamp(320.0, vw * 0.50),
+                        width: (vw * 0.43).clamp(320.0, vw * 0.46),
                         child: _showQueue
                             ? _buildQueuePane(vw, vh)
-                            : _buildLyricsWithProgressiveBlur(vw, vh, lowGpu),
+                            : _buildLyricsColumn(vw, vh, lowGpu),
                       ),
+
+                      // Top & Bottom Progressive Edge Blur spanning full right side -> screen edge (zero vertical seam!)
+                      if (!lowGpu && !_showQueue) ...[
+                        Positioned(
+                          left: vw * 0.45,
+                          right: 0,
+                          top: 0,
+                          height: vh * 0.19,
+                          child: _ProgressiveEdgeBlur(isTop: true, tint: _bgPalette[2]),
+                        ),
+                        Positioned(
+                          left: vw * 0.45,
+                          right: 0,
+                          bottom: 0,
+                          height: vh * 0.19,
+                          child: _ProgressiveEdgeBlur(isTop: false, tint: _bgPalette[2]),
+                        ),
+                      ],
 
                       // 4. Bottom-Left Metadata + 6px Progress + (Active Transport/Volume)
                       Positioned(
@@ -541,8 +592,14 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
       shaderCallback: (bounds) => const LinearGradient(
         begin: Alignment.centerLeft,
         end: Alignment.centerRight,
-        stops: [0.0, 0.52, 0.80, 1.0],
-        colors: [Colors.black, Colors.black, Color(0x88000000), Colors.transparent],
+        stops: [0.0, 0.24, 0.52, 0.78, 1.0],
+        colors: [
+          Colors.black,
+          Colors.black,
+          Color(0x88000000),
+          Color(0x16000000),
+          Colors.transparent,
+        ],
       ).createShader(bounds),
       blendMode: BlendMode.dstIn,
       child: Stack(
@@ -570,9 +627,9 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
                 end: Alignment.bottomCenter,
                 stops: const [0.0, 0.55, 1.0],
                 colors: [
-                  Colors.black.withValues(alpha: 0.22),
-                  Colors.black.withValues(alpha: 0.18),
-                  Colors.black.withValues(alpha: 0.76),
+                  Colors.black.withValues(alpha: 0.20),
+                  Colors.black.withValues(alpha: 0.16),
+                  Colors.black.withValues(alpha: 0.74),
                 ],
               ),
             ),
@@ -583,18 +640,39 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   }
 
   Widget _buildStaticCoverWidget() {
-    if (_artwork.staticCoverUrl != null) {
+    final preferOnline2400 =
+        _artwork.staticCoverUrl != null && widget.visualSettings.coverQuality != 'low';
+    if (preferOnline2400) {
       return Image.network(
         _artwork.staticCoverUrl!,
         fit: BoxFit.cover,
+        gaplessPlayback: true,
         filterQuality: FilterQuality.high,
         errorBuilder: (_, _, _) => _staticCover != null
-            ? Image.memory(_staticCover!, fit: BoxFit.cover, filterQuality: FilterQuality.high)
+            ? Image.memory(
+                _staticCover!,
+                fit: BoxFit.cover,
+                gaplessPlayback: true,
+                filterQuality: FilterQuality.high,
+              )
             : const SizedBox.shrink(),
       );
     }
     if (_staticCover != null) {
-      return Image.memory(_staticCover!, fit: BoxFit.cover, filterQuality: FilterQuality.high);
+      return Image.memory(
+        _staticCover!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+      );
+    }
+    if (_artwork.staticCoverUrl != null) {
+      return Image.network(
+        _artwork.staticCoverUrl!,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+      );
     }
     return Container(color: const Color(0xFF1A0D09));
   }
@@ -922,7 +1000,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     );
   }
 
-  Widget _buildLyricsWithProgressiveBlur(double vw, double vh, bool lowGpu) {
+  Widget _buildLyricsColumn(double vw, double vh, bool lowGpu) {
     if (_loadingMeta) {
       return const Center(child: CircularProgressIndicator(color: Colors.white70));
     }
@@ -941,124 +1019,105 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     }
 
     final fontSize = (vw * 0.031).clamp(32.0, 56.0);
-    final zoneH = vh * 0.19;
 
-    return Stack(
-      children: [
-        // Scrollable Word-by-Word Lyrics
-        AnimatedBuilder(
-          animation: widget.bridge.telemetry,
-          builder: (context, _) {
-            final posMs = (widget.bridge.telemetry.position * 1000.0).round() +
-                widget.visualSettings.lyricsOffsetMs;
+    return ShaderMask(
+      shaderCallback: (bounds) => const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: [0.0, 0.19, 0.81, 1.0],
+        colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
+      ).createShader(bounds),
+      blendMode: BlendMode.dstIn,
+      child: AnimatedBuilder(
+        animation: widget.bridge.telemetry,
+        builder: (context, _) {
+          final posMs = (widget.bridge.telemetry.position * 1000.0).round() +
+              widget.visualSettings.lyricsOffsetMs;
 
-            int activeIdx = -1;
-            if (doc.isLineSynced) {
-              for (int i = 0; i < doc.lines.length; i++) {
-                if (posMs >= doc.lines[i].startMs && posMs < doc.lines[i].endMs) {
-                  activeIdx = i;
+          int activeIdx = -1;
+          if (doc.isLineSynced) {
+            for (int i = 0; i < doc.lines.length; i++) {
+              if (posMs >= doc.lines[i].startMs && posMs < doc.lines[i].endMs) {
+                activeIdx = i;
+                break;
+              }
+            }
+            if (activeIdx == -1 && doc.lines.isNotEmpty) {
+              for (int i = doc.lines.length - 1; i >= 0; i--) {
+                if (posMs >= doc.lines[i].startMs) {
+                  final gapToNext = i + 1 < doc.lines.length
+                      ? doc.lines[i + 1].startMs - doc.lines[i].endMs
+                      : 0;
+                  if (gapToNext < 3000 || posMs < doc.lines[i].endMs + 800) {
+                    activeIdx = i;
+                  }
                   break;
                 }
               }
-              if (activeIdx == -1 && doc.lines.isNotEmpty) {
-                for (int i = doc.lines.length - 1; i >= 0; i--) {
-                  if (posMs >= doc.lines[i].startMs) {
-                    // Stay on previous only if gap < 3s
-                    final gapToNext = i + 1 < doc.lines.length
-                        ? doc.lines[i + 1].startMs - doc.lines[i].endMs
-                        : 0;
-                    if (gapToNext < 3000 || posMs < doc.lines[i].endMs + 800) {
-                      activeIdx = i;
-                    }
-                    break;
-                  }
-                }
+            }
+          }
+
+          if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
+            _lastActiveLine = activeIdx;
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted || activeIdx >= _lineKeys.length) return;
+              final ctx = _lineKeys[activeIdx].currentContext;
+              if (ctx != null) {
+                Scrollable.ensureVisible(
+                  ctx,
+                  alignment: 0.45,
+                  duration: widget.tokens.reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 580),
+                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+                );
               }
-            }
+            });
+          }
 
-            if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
-              _lastActiveLine = activeIdx;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted || activeIdx >= _lineKeys.length) return;
-                final ctx = _lineKeys[activeIdx].currentContext;
-                if (ctx != null) {
-                  Scrollable.ensureVisible(
-                    ctx,
-                    alignment: 0.45,
-                    duration: widget.tokens.reduceMotion
-                        ? Duration.zero
-                        : const Duration(milliseconds: 580),
-                    curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                  );
-                }
-              });
-            }
+          final inInstrumentalGap = activeIdx == -1 &&
+              doc.lines.isNotEmpty &&
+              posMs < doc.lines.first.startMs &&
+              doc.lines.first.startMs >= 3000;
 
-            final inInstrumentalGap = activeIdx == -1 &&
-                doc.lines.isNotEmpty &&
-                posMs < doc.lines.first.startMs &&
-                doc.lines.first.startMs >= 3000;
-
-            return SingleChildScrollView(
-              controller: _lyricsScroll,
-              padding: EdgeInsets.only(top: vh * 0.42, bottom: vh * 0.50, right: 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (inInstrumentalGap)
+          return SingleChildScrollView(
+            controller: _lyricsScroll,
+            padding: EdgeInsets.only(top: vh * 0.42, bottom: vh * 0.50, right: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (inInstrumentalGap)
+                  _BreathingDotsIndicator(controller: _ambientDriftCtrl),
+                for (int i = 0; i < doc.lines.length; i++) ...[
+                  _LyricLineView(
+                    key: i < _lineKeys.length ? _lineKeys[i] : null,
+                    line: doc.lines[i],
+                    words: _effectiveWords(doc.lines[i]),
+                    isActive: i == activeIdx,
+                    distance: activeIdx >= 0 ? (i - activeIdx).abs() : (i + 1),
+                    posMs: posMs,
+                    fontSize: fontSize,
+                    lowGpu: lowGpu,
+                    onTap: () {
+                      if (doc.isLineSynced) {
+                        widget.bridge.sendCommand({
+                          'cmd': 'seek',
+                          'secs': (doc.lines[i].startMs / 1000.0).clamp(0.0, 99999.0),
+                        });
+                      }
+                    },
+                  ),
+                  if (i + 1 < doc.lines.length &&
+                      doc.lines[i + 1].startMs - doc.lines[i].endMs >= 3000 &&
+                      posMs >= doc.lines[i].endMs &&
+                      posMs < doc.lines[i + 1].startMs)
                     _BreathingDotsIndicator(controller: _ambientDriftCtrl),
-                  for (int i = 0; i < doc.lines.length; i++) ...[
-                    _LyricLineView(
-                      key: i < _lineKeys.length ? _lineKeys[i] : null,
-                      line: doc.lines[i],
-                      words: _effectiveWords(doc.lines[i]),
-                      isActive: i == activeIdx,
-                      distance: activeIdx >= 0 ? (i - activeIdx).abs() : (i + 1),
-                      posMs: posMs,
-                      fontSize: fontSize,
-                      lowGpu: lowGpu,
-                      onTap: () {
-                        if (doc.isLineSynced) {
-                          widget.bridge.sendCommand({
-                            'cmd': 'seek',
-                            'secs': (doc.lines[i].startMs / 1000.0).clamp(0.0, 99999.0),
-                          });
-                        }
-                      },
-                    ),
-                    // 3-dot breathing indicator inside 3+ sec instrumental breaks between lines
-                    if (i + 1 < doc.lines.length &&
-                        doc.lines[i + 1].startMs - doc.lines[i].endMs >= 3000 &&
-                        posMs >= doc.lines[i].endMs &&
-                        posMs < doc.lines[i + 1].startMs)
-                      _BreathingDotsIndicator(controller: _ambientDriftCtrl),
-                  ],
                 ],
-              ),
-            );
-          },
-        ),
-
-        // Progressive Top Edge Blur (5 stacked static bands, 0 -> ~9px) + top tint scrim
-        if (!lowGpu)
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 0,
-            height: zoneH,
-            child: _ProgressiveEdgeBlur(isTop: true, tint: _bgPalette[2]),
-          ),
-
-        // Progressive Bottom Edge Blur (5 stacked static bands, 0 -> ~9px) + bottom tint scrim
-        if (!lowGpu)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            height: zoneH,
-            child: _ProgressiveEdgeBlur(isTop: false, tint: _bgPalette[2]),
-          ),
-      ],
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 }
@@ -1092,7 +1151,7 @@ class _LyricLineView extends StatelessWidget {
         : (distance == 1 ? 0.45 : (distance == 2 ? 0.30 : 0.20));
     final targetBlur = lowGpu || isActive
         ? 0.0
-        : (distance == 1 ? 0.6 : (distance == 2 ? 1.6 : 3.6));
+        : (distance == 1 ? 0.5 : (distance == 2 ? 1.5 : 3.8));
     final targetScale = isActive ? 1.0 : 0.96;
 
     Widget content;
@@ -1201,45 +1260,48 @@ class _ProgressiveEdgeBlur extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 5 static progressive blur bands ramping smoothly from 0 at the inner edge to ~9px at screen edge
-    const sigmas = [0.6, 1.4, 2.8, 5.2, 8.8];
-    const bands = [
-      (0.00, 0.32),
-      (0.18, 0.54),
-      (0.36, 0.74),
-      (0.56, 0.90),
-      (0.74, 1.00),
-    ];
+    // 5 contiguous static progressive blur strips ramping smoothly from inner edge (0.5) to screen edge (8.8).
+    // Note: BackdropFilter is NOT wrapped in ShaderMask so Skia composites blur directly on underlying lyrics.
+    const sigmasTopDown = [8.8, 5.0, 2.6, 1.2, 0.5];
+    final sigmas = isTop ? sigmasTopDown : sigmasTopDown.reversed.toList();
 
     return IgnorePointer(
       child: Stack(
         fit: StackFit.expand,
         children: [
-          for (int i = 0; i < sigmas.length; i++)
-            ShaderMask(
-              shaderCallback: (bounds) => LinearGradient(
-                begin: isTop ? Alignment.bottomCenter : Alignment.topCenter,
-                end: isTop ? Alignment.topCenter : Alignment.bottomCenter,
-                stops: [bands[i].$1, bands[i].$2],
-                colors: const [Colors.transparent, Colors.black],
-              ).createShader(bounds),
-              blendMode: BlendMode.dstIn,
-              child: ClipRect(
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: sigmas[i], sigmaY: sigmas[i]),
-                  child: const SizedBox.expand(),
+          Column(
+            children: [
+              for (final s in sigmas)
+                Expanded(
+                  child: ClipRect(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: s, sigmaY: s),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: isTop ? Alignment.topCenter : Alignment.bottomCenter,
-                end: isTop ? Alignment.bottomCenter : Alignment.topCenter,
-                colors: [
-                  tint.withValues(alpha: 0.72),
-                  Colors.transparent,
-                ],
+            ],
+          ),
+          ShaderMask(
+            shaderCallback: (bounds) => const LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              stops: [0.0, 0.08, 1.0],
+              colors: [Colors.transparent, Colors.black, Colors.black],
+            ).createShader(bounds),
+            blendMode: BlendMode.dstIn,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: isTop ? Alignment.topCenter : Alignment.bottomCenter,
+                  end: isTop ? Alignment.bottomCenter : Alignment.topCenter,
+                  stops: const [0.0, 0.65, 1.0],
+                  colors: [
+                    tint.withValues(alpha: 0.45),
+                    tint.withValues(alpha: 0.12),
+                    Colors.transparent,
+                  ],
+                ),
               ),
             ),
           ),

@@ -481,6 +481,7 @@ class MediaVisualSettingsDto {
   final bool autoPauseGpuOnMinimize;
   final String lyricsAlignment; // 'right' | 'left' | 'center'
   final String theaterVisualizer; // 'off' | 'milkdrop' | 'spectrum'
+  final String coverQuality; // 'low' | 'medium' | 'high'
 
   const MediaVisualSettingsDto({
     this.artworkPriority = 'spotify_canvas_first',
@@ -489,6 +490,7 @@ class MediaVisualSettingsDto {
     this.autoPauseGpuOnMinimize = true,
     this.lyricsAlignment = 'right',
     this.theaterVisualizer = 'off',
+    this.coverQuality = 'medium',
   });
 
   MediaVisualSettingsDto copyWith({
@@ -498,6 +500,7 @@ class MediaVisualSettingsDto {
     bool? autoPauseGpuOnMinimize,
     String? lyricsAlignment,
     String? theaterVisualizer,
+    String? coverQuality,
   }) {
     return MediaVisualSettingsDto(
       artworkPriority: artworkPriority ?? this.artworkPriority,
@@ -506,6 +509,7 @@ class MediaVisualSettingsDto {
       autoPauseGpuOnMinimize: autoPauseGpuOnMinimize ?? this.autoPauseGpuOnMinimize,
       lyricsAlignment: lyricsAlignment ?? this.lyricsAlignment,
       theaterVisualizer: theaterVisualizer ?? this.theaterVisualizer,
+      coverQuality: coverQuality ?? this.coverQuality,
     );
   }
 
@@ -516,6 +520,7 @@ class MediaVisualSettingsDto {
         autoPauseGpuOnMinimize: j['auto_pause_gpu_on_minimize'] as bool? ?? true,
         lyricsAlignment: j['lyrics_alignment'] as String? ?? 'right',
         theaterVisualizer: j['theater_visualizer'] as String? ?? 'off',
+        coverQuality: j['cover_quality'] as String? ?? 'medium',
       );
 
   Map<String, dynamic> toJson() => {
@@ -525,6 +530,7 @@ class MediaVisualSettingsDto {
         'auto_pause_gpu_on_minimize': autoPauseGpuOnMinimize,
         'lyrics_alignment': lyricsAlignment,
         'theater_visualizer': theaterVisualizer,
+        'cover_quality': coverQuality,
       };
 }
 
@@ -1085,6 +1091,7 @@ class ObPlayerBridge {
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
   final Map<String, Uint8List?> _thumbCache = {};
+  final List<String> _bigThumbKeys = [];
 
   ObPlayerBridge._(this._lib, this._handle)
       : _telemetryScratch = calloc<Float>(kTelemetryLen) {
@@ -1215,15 +1222,24 @@ class ObPlayerBridge {
   }
 
   Future<Uint8List?> loadThumbnail(String path, {int maxDim = 256}) async {
-    if (_thumbCache.containsKey(path)) return _thumbCache[path];
+    final key = '$path@$maxDim';
+    if (_thumbCache.containsKey(key)) return _thumbCache[key];
     final bytes = await _thumbWorker!.call('load_thumb', {
       'path': path,
       'max_dim': maxDim,
     }) as Uint8List?;
-    if (_thumbCache.length > 250) {
+    if (maxDim > 1024) {
+      _bigThumbKeys.remove(key);
+      _bigThumbKeys.add(key);
+      while (_bigThumbKeys.length > 20) {
+        final oldest = _bigThumbKeys.removeAt(0);
+        _thumbCache.remove(oldest);
+      }
+    } else if (_thumbCache.length > 250) {
       _thumbCache.clear();
+      _bigThumbKeys.clear();
     }
-    _thumbCache[path] = bytes;
+    _thumbCache[key] = bytes;
     return bytes;
   }
 

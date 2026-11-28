@@ -621,10 +621,10 @@ impl ObPlayerCore {
         spotify_uri: Option<&str>,
         fallback_cover_url: Option<&str>,
     ) -> ResolvedArtworkDto {
-        let (priority, low_gpu) = {
+        let (priority, low_gpu, cover_quality) = {
             let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
             let vs = db.load_visual_settings().unwrap_or_default();
-            (vs.artwork_priority, vs.low_gpu_mode)
+            (vs.artwork_priority, vs.low_gpu_mode, vs.cover_quality)
         };
         let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
         let res = self.artwork.resolve_or_cached(
@@ -644,7 +644,7 @@ impl ObPlayerCore {
         if low_gpu {
             dec.stop();
         } else if let Some(ref vid_url) = res.active_video_url {
-            dec.start(vid_url);
+            dec.start(vid_url, &cover_quality, &self.logger);
         } else {
             dec.stop();
         }
@@ -669,12 +669,21 @@ impl ObPlayerCore {
     }
 
     pub fn save_visual_settings(&self, s: &MediaVisualSettingsDto) -> Result<()> {
+        let prev = {
+            let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = db.load_visual_settings().unwrap_or_default();
+            db.save_visual_settings(s)?;
+            prev
+        };
+        let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
         if s.low_gpu_mode {
-            let mut dec = self.video_decoder.lock().unwrap_or_else(|e| e.into_inner());
             dec.stop();
+        } else if prev.cover_quality != s.cover_quality {
+            if let Some(url) = dec.active_url() {
+                dec.start(&url, &s.cover_quality, &self.logger);
+            }
         }
-        let db = self.db.lock().unwrap_or_else(|e| e.into_inner());
-        db.save_visual_settings(s)
+        Ok(())
     }
 
     pub fn check_api_health(&self) -> Vec<ApiHealthItem> {

@@ -210,12 +210,17 @@ pub fn load_local_thumbnail(path: &Path, max_dim: u32) -> Option<Vec<u8>> {
     let bytes = raw_bytes?;
     let img = image::load_from_memory(&bytes).ok()?;
     let resized = if img.width() > max_dim || img.height() > max_dim {
-        img.thumbnail(max_dim, max_dim)
+        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
     } else {
         img
     };
     let mut out = Cursor::new(Vec::new());
-    resized.write_to(&mut out, ImageFormat::Png).ok()?;
+    if resized.color().has_alpha() {
+        resized.write_to(&mut out, ImageFormat::Png).ok()?;
+    } else {
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 94);
+        resized.into_rgb8().write_with_encoder(enc).ok()?;
+    }
     Some(out.into_inner())
 }
 
