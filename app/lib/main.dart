@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'ffi/obplayer_ffi.dart';
 import 'screens/library_screen.dart';
+import 'screens/playlists_screen.dart';
 import 'screens/settings_screen.dart';
 import 'theme/ob_tokens.dart';
 import 'widgets/ambient_backdrop.dart';
@@ -137,7 +138,12 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
                                           state: _state,
                                           tokens: _tokens,
                                         ),
-                                      1 => _QueueView(
+                                      1 => PlaylistsScreen(
+                                          key: const ValueKey('playlists'),
+                                          bridge: _bridge!,
+                                          tokens: _tokens,
+                                        ),
+                                      2 => _QueueView(
                                           key: const ValueKey('queue'),
                                           bridge: _bridge!,
                                           state: _state,
@@ -186,6 +192,7 @@ class _Sidebar extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = const [
       (Icons.library_music_rounded, 'Library'),
+      (Icons.playlist_play_rounded, 'Playlists'),
       (Icons.queue_music_rounded, 'Queue'),
       (Icons.tune_rounded, 'Audio & EQ'),
     ];

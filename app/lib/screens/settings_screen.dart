@@ -28,11 +28,35 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   List<AudioDeviceInfo> _devices = [];
+  List<HifiInstanceDto> _hifiInstances = [];
+  OnlineSettingsDto _online = const OnlineSettingsDto();
+  int _cacheBytes = 0;
+  final TextEditingController _hifiUrlCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _devices = widget.bridge.listDevices();
+    _reloadOnline();
+  }
+
+  @override
+  void dispose() {
+    _hifiUrlCtrl.dispose();
+    super.dispose();
+  }
+
+  void _reloadOnline() {
+    setState(() {
+      _hifiInstances = widget.bridge.listHifiInstances();
+      _online = widget.bridge.getOnlineSettings();
+      _cacheBytes = widget.bridge.cacheBytes();
+    });
+  }
+
+  void _updateOnline(OnlineSettingsDto next) {
+    widget.bridge.saveOnlineSettings(next);
+    setState(() => _online = next);
   }
 
   void _sendEq(EqConfig eq) {
@@ -324,6 +348,142 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       );
                     }),
                   ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // Hybrid Streaming, Cache & HiFi API Instances
+          _SectionCard(
+            tokens: tk,
+            telemetry: widget.bridge.telemetry,
+            title: 'Hybrid Streaming, Disk Cache & HiFi Instances',
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('Stream Quality: '),
+                    const SizedBox(width: 12),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(value: 'hi_res_flac', label: Text('Hi-Res FLAC')),
+                        ButtonSegment(value: 'high', label: Text('High')),
+                        ButtonSegment(value: 'data_saver', label: Text('Data Saver')),
+                      ],
+                      selected: {_online.streamQuality},
+                      onSelectionChanged: (s) => _updateOnline(OnlineSettingsDto(
+                        streamQuality: s.first,
+                        cacheMaxGb: _online.cacheMaxGb,
+                        offlineMode: _online.offlineMode,
+                        sponsorblockEnabled: _online.sponsorblockEnabled,
+                      )),
+                    ),
+                    const Spacer(),
+                    Checkbox(
+                      value: _online.offlineMode,
+                      onChanged: (v) => _updateOnline(OnlineSettingsDto(
+                        streamQuality: _online.streamQuality,
+                        cacheMaxGb: _online.cacheMaxGb,
+                        offlineMode: v ?? false,
+                        sponsorblockEnabled: _online.sponsorblockEnabled,
+                      )),
+                    ),
+                    const Text('Offline Mode'),
+                    const SizedBox(width: 12),
+                    Checkbox(
+                      value: _online.sponsorblockEnabled,
+                      onChanged: (v) => _updateOnline(OnlineSettingsDto(
+                        streamQuality: _online.streamQuality,
+                        cacheMaxGb: _online.cacheMaxGb,
+                        offlineMode: _online.offlineMode,
+                        sponsorblockEnabled: v ?? true,
+                      )),
+                    ),
+                    const Text('SponsorBlock'),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Text(
+                      'Audio Cache: ${(_cacheBytes / (1024 * 1024)).toStringAsFixed(1)} MB / ${_online.cacheMaxGb.toStringAsFixed(0)} GB',
+                    ),
+                    Expanded(
+                      child: Slider(
+                        min: 1.0,
+                        max: 10.0,
+                        divisions: 9,
+                        value: _online.cacheMaxGb.clamp(1.0, 10.0),
+                        onChanged: (v) => _updateOnline(OnlineSettingsDto(
+                          streamQuality: _online.streamQuality,
+                          cacheMaxGb: v,
+                          offlineMode: _online.offlineMode,
+                          sponsorblockEnabled: _online.sponsorblockEnabled,
+                        )),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        widget.bridge.clearCache();
+                        _reloadOnline();
+                      },
+                      child: const Text('Clear Cache'),
+                    ),
+                  ],
+                ),
+                const Divider(height: 18),
+                const Text('Monochrome / HiFi API Instances (Auto-Failover):',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 8),
+                for (final inst in _hifiInstances)
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: inst.enabled,
+                        onChanged: (v) {
+                          widget.bridge.upsertHifiInstance(
+                            inst.url,
+                            priority: inst.priority,
+                            enabled: v ?? true,
+                          );
+                          _reloadOnline();
+                        },
+                      ),
+                      Expanded(child: Text(inst.url, style: const TextStyle(fontSize: 12.5))),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        onPressed: () {
+                          widget.bridge.removeHifiInstance(inst.url);
+                          _reloadOnline();
+                        },
+                      ),
+                    ],
+                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _hifiUrlCtrl,
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          hintText: 'https://custom-hifi-instance.example',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: () {
+                        final u = _hifiUrlCtrl.text.trim();
+                        if (u.isEmpty) return;
+                        widget.bridge.upsertHifiInstance(u, priority: _hifiInstances.length);
+                        _hifiUrlCtrl.clear();
+                        _reloadOnline();
+                      },
+                      child: const Text('Add Instance'),
+                    ),
+                  ],
                 ),
               ],
             ),

@@ -144,6 +144,14 @@ pub fn extract_track_metadata(path: &Path, ext: &str) -> Result<TrackDto> {
         album_peak: parse_f32(&ItemKey::ReplayGainAlbumPeak),
     };
 
+    let isrc = tag
+        .and_then(|t| t.get_string(&ItemKey::Isrc).map(|s| s.to_string()))
+        .filter(|s| !s.trim().is_empty());
+
+    let bpm = tag
+        .and_then(|t| t.get_string(&ItemKey::Bpm))
+        .and_then(|s| s.trim().parse::<f32>().ok());
+
     Ok(TrackDto {
         id: 0,
         path: path.to_string_lossy().to_string(),
@@ -163,6 +171,16 @@ pub fn extract_track_metadata(path: &Path, ext: &str) -> Result<TrackDto> {
         replay_gain,
         play_count: 0,
         rating: 0,
+        source: "local".to_string(),
+        source_id: None,
+        isrc,
+        spotify_uri: None,
+        yt_video_id: None,
+        cover_url: None,
+        bpm,
+        is_podcast: false,
+        resume_secs: 0.0,
+        cached_locally: false,
     })
 }
 

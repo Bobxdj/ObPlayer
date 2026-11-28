@@ -4,6 +4,7 @@ use obplayer_core::audio::engine::HostCommand;
 use obplayer_core::audio::{
     EqConfig, OutputMode, QueuedTrack, ReplayGainMode, SleepTimerMode, TELEMETRY_LEN,
 };
+use obplayer_core::db::{AudioMatchOverrideDto, OnlineSettingsDto, SmartPlaylistDto};
 use obplayer_core::scanner::load_local_thumbnail;
 use obplayer_core::ObPlayerCore;
 use serde::Deserialize;
@@ -355,6 +356,358 @@ pub extern "C" fn obplayer_pick_folder() -> *mut c_char {
     let s = path.to_string_lossy().to_string();
     match CString::new(s) {
         Ok(cs) => cs.into_raw(),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+// --- Milestone 2 FFI Endpoints ---
+
+#[no_mangle]
+pub extern "C" fn obplayer_resolve_and_play_json(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        track: QueuedTrack,
+        queue: Option<Vec<QueuedTrack>>,
+        queue_index: Option<usize>,
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.resolve_and_play(req.track, req.queue, req.queue_index) {
+        Ok(res) => to_c_string(&res),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_search_hifi_json(
+    handle: *mut ObPlayerHandle,
+    query_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let q = cstr_to_str(query_utf8).unwrap_or("");
+    let h = unsafe { &*handle };
+    match h.core.search_hifi(q) {
+        Ok(list) => to_c_string(&list),
+        Err(_) => to_c_string(&Vec::<serde_json::Value>::new()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_search_ytm_json(
+    handle: *mut ObPlayerHandle,
+    query_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let q = cstr_to_str(query_utf8).unwrap_or("");
+    let h = unsafe { &*handle };
+    match h.core.search_ytm(q) {
+        Ok(list) => to_c_string(&list),
+        Err(_) => to_c_string(&Vec::<serde_json::Value>::new()),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_import_ytm_query(
+    handle: *mut ObPlayerHandle,
+    query_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let q = cstr_to_str(query_utf8).unwrap_or("");
+    let h = unsafe { &*handle };
+    h.core.import_ytm_search_to_library(q).map(|c| c as i32).unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_download_hifi_flac(
+    handle: *mut ObPlayerHandle,
+    payload_json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(payload_json_utf8) else {
+        return ptr::null_mut();
+    };
+    #[derive(Deserialize)]
+    struct Req {
+        track_id: String,
+        title: String,
+        artist: String,
+        album: String,
+        cover_url: Option<String>,
+    }
+    let Ok(req) = serde_json::from_str::<Req>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.download_hifi_flac(
+        &req.track_id,
+        &req.title,
+        &req.artist,
+        &req.album,
+        req.cover_url.as_deref(),
+    ) {
+        Ok(path) => to_c_string(&serde_json::json!({ "path": path })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_spotify_connect(
+    handle: *mut ObPlayerHandle,
+    client_id_utf8: *const c_char,
+    redirect_uri_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let cid = cstr_to_str(client_id_utf8).unwrap_or("");
+    let uri = cstr_to_str(redirect_uri_utf8).unwrap_or("http://127.0.0.1:43821/callback");
+    let h = unsafe { &*handle };
+    match h.core.spotify_connect_pkce(cid, uri) {
+        Ok(msg) => to_c_string(&serde_json::json!({ "status": msg })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_spotify_sync(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.spotify_sync() {
+        Ok(rep) => to_c_string(&rep),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_spotify_import_url(
+    handle: *mut ObPlayerHandle,
+    url_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let url = cstr_to_str(url_utf8).unwrap_or("");
+    let h = unsafe { &*handle };
+    match h.core.spotify_import_playlist_url(url) {
+        Ok(count) => to_c_string(&serde_json::json!({ "imported": count })),
+        Err(e) => to_c_string(&serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_save_override_json(
+    handle: *mut ObPlayerHandle,
+    ov_json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(ov_json_utf8) else {
+        return -2;
+    };
+    let Ok(ov) = serde_json::from_str::<AudioMatchOverrideDto>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core.save_audio_match_override(&ov).is_ok() {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_hifi_instances_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.list_hifi_instances() {
+        Ok(list) => to_c_string(&list),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_upsert_hifi_instance(
+    handle: *mut ObPlayerHandle,
+    url_utf8: *const c_char,
+    priority: i32,
+    enabled: bool,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(url) = cstr_to_str(url_utf8) else {
+        return -2;
+    };
+    let h = unsafe { &*handle };
+    if h.core.upsert_hifi_instance(url, priority, enabled).is_ok() {
+        0
+    } else {
+        -3
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_remove_hifi_instance(
+    handle: *mut ObPlayerHandle,
+    url_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(url) = cstr_to_str(url_utf8) else {
+        return -2;
+    };
+    let h = unsafe { &*handle };
+    if h.core.remove_hifi_instance(url).is_ok() {
+        0
+    } else {
+        -3
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_get_online_settings_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.load_online_settings() {
+        Ok(s) => to_c_string(&s),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_save_online_settings_json(
+    handle: *mut ObPlayerHandle,
+    json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(json_utf8) else {
+        return -2;
+    };
+    let Ok(s) = serde_json::from_str::<OnlineSettingsDto>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core.save_online_settings(&s).is_ok() {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_cache_bytes(handle: *mut ObPlayerHandle) -> i64 {
+    if handle.is_null() {
+        return 0;
+    }
+    let h = unsafe { &*handle };
+    h.core.total_cache_bytes().unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_clear_cache(handle: *mut ObPlayerHandle) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let h = unsafe { &*handle };
+    if h.core.clear_audio_cache().is_ok() {
+        0
+    } else {
+        -2
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_list_playlists_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.list_playlists() {
+        Ok(list) => to_c_string(&list),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_list_smart_playlists_json(handle: *mut ObPlayerHandle) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let h = unsafe { &*handle };
+    match h.core.list_smart_playlists() {
+        Ok(list) => to_c_string(&list),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_save_smart_playlist_json(
+    handle: *mut ObPlayerHandle,
+    json_utf8: *const c_char,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    let Some(json) = cstr_to_str(json_utf8) else {
+        return -2;
+    };
+    let Ok(sp) = serde_json::from_str::<SmartPlaylistDto>(json) else {
+        return -3;
+    };
+    let h = unsafe { &*handle };
+    if h.core.save_smart_playlist(&sp).is_ok() {
+        0
+    } else {
+        -4
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn obplayer_eval_smart_playlist_json(
+    handle: *mut ObPlayerHandle,
+    json_utf8: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return ptr::null_mut();
+    }
+    let Some(json) = cstr_to_str(json_utf8) else {
+        return ptr::null_mut();
+    };
+    let Ok(sp) = serde_json::from_str::<SmartPlaylistDto>(json) else {
+        return ptr::null_mut();
+    };
+    let h = unsafe { &*handle };
+    match h.core.evaluate_smart_playlist(&sp) {
+        Ok(tracks) => to_c_string(&tracks),
         Err(_) => ptr::null_mut(),
     }
 }

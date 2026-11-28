@@ -55,6 +55,25 @@ typedef _LoadDeviceEqDart = Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>)
 typedef _PickFolderNative = Pointer<Utf8> Function();
 typedef _PickFolderDart = Pointer<Utf8> Function();
 
+// Milestone 2 FFI signatures
+typedef _TwoStrNative = Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>);
+typedef _TwoStrDart = Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _IntOneStrNative = Int32 Function(Pointer<Void>, Pointer<Utf8>);
+typedef _IntOneStrDart = int Function(Pointer<Void>, Pointer<Utf8>);
+
+typedef _SpotifyConnectNative = Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+typedef _SpotifyConnectDart = Pointer<Utf8> Function(Pointer<Void>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef _UpsertHifiNative = Int32 Function(Pointer<Void>, Pointer<Utf8>, Int32, Bool);
+typedef _UpsertHifiDart = int Function(Pointer<Void>, Pointer<Utf8>, int, bool);
+
+typedef _CacheBytesNative = Int64 Function(Pointer<Void>);
+typedef _CacheBytesDart = int Function(Pointer<Void>);
+
+typedef _ClearCacheNative = Int32 Function(Pointer<Void>);
+typedef _ClearCacheDart = int Function(Pointer<Void>);
+
 DynamicLibrary _openObPlayerLib() {
   final exeDir = File(Platform.resolvedExecutable).parent.path;
   final candidates = [
@@ -134,6 +153,13 @@ class TrackDto {
   final int? bitrateKbps;
   final String format;
   final ReplayGainInfo replayGain;
+  final String source;
+  final String? isrc;
+  final String? spotifyUri;
+  final String? ytVideoId;
+  final String? coverUrl;
+  final bool isPodcast;
+  final bool cachedLocally;
 
   const TrackDto({
     required this.id,
@@ -152,6 +178,13 @@ class TrackDto {
     this.bitrateKbps,
     required this.format,
     required this.replayGain,
+    this.source = 'local',
+    this.isrc,
+    this.spotifyUri,
+    this.ytVideoId,
+    this.coverUrl,
+    this.isPodcast = false,
+    this.cachedLocally = false,
   });
 
   factory TrackDto.fromJson(Map<String, dynamic> j) => TrackDto(
@@ -173,6 +206,13 @@ class TrackDto {
         replayGain: j['replay_gain'] is Map<String, dynamic>
             ? ReplayGainInfo.fromJson(j['replay_gain'] as Map<String, dynamic>)
             : const ReplayGainInfo(),
+        source: j['source'] as String? ?? 'local',
+        isrc: j['isrc'] as String?,
+        spotifyUri: j['spotify_uri'] as String?,
+        ytVideoId: j['yt_video_id'] as String?,
+        coverUrl: j['cover_url'] as String?,
+        isPodcast: j['is_podcast'] as bool? ?? false,
+        cachedLocally: j['cached_locally'] as bool? ?? false,
       );
 
   Map<String, dynamic> toQueuedJson() => {
@@ -186,7 +226,142 @@ class TrackDto {
         'disc_number': discNumber,
         'duration_secs': durationSecs,
         'replay_gain': replayGain.toJson(),
+        'source': source,
+        'isrc': isrc,
+        'spotify_uri': spotifyUri,
+        'yt_video_id': ytVideoId,
+        'is_podcast': isPodcast,
       };
+}
+
+class HifiInstanceDto {
+  final int id;
+  final String url;
+  final int priority;
+  final bool enabled;
+
+  const HifiInstanceDto({
+    required this.id,
+    required this.url,
+    required this.priority,
+    required this.enabled,
+  });
+
+  factory HifiInstanceDto.fromJson(Map<String, dynamic> j) => HifiInstanceDto(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        url: j['url'] as String? ?? '',
+        priority: (j['priority'] as num?)?.toInt() ?? 0,
+        enabled: j['enabled'] as bool? ?? true,
+      );
+}
+
+class OnlineSettingsDto {
+  final String streamQuality; // 'hi_res_flac' | 'high' | 'data_saver'
+  final double cacheMaxGb;
+  final bool offlineMode;
+  final bool sponsorblockEnabled;
+
+  const OnlineSettingsDto({
+    this.streamQuality = 'hi_res_flac',
+    this.cacheMaxGb = 5.0,
+    this.offlineMode = false,
+    this.sponsorblockEnabled = true,
+  });
+
+  factory OnlineSettingsDto.fromJson(Map<String, dynamic> j) =>
+      OnlineSettingsDto(
+        streamQuality: j['stream_quality'] as String? ?? 'hi_res_flac',
+        cacheMaxGb: (j['cache_max_gb'] as num?)?.toDouble() ?? 5.0,
+        offlineMode: j['offline_mode'] as bool? ?? false,
+        sponsorblockEnabled: j['sponsorblock_enabled'] as bool? ?? true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'stream_quality': streamQuality,
+        'cache_max_gb': cacheMaxGb,
+        'offline_mode': offlineMode,
+        'sponsorblock_enabled': sponsorblockEnabled,
+      };
+}
+
+class SmartPlaylistRule {
+  final String field;
+  final String op;
+  final String value;
+
+  const SmartPlaylistRule({
+    required this.field,
+    required this.op,
+    required this.value,
+  });
+
+  factory SmartPlaylistRule.fromJson(Map<String, dynamic> j) =>
+      SmartPlaylistRule(
+        field: j['field'] as String? ?? 'genre',
+        op: j['op'] as String? ?? 'contains',
+        value: j['value'] as String? ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {
+        'field': field,
+        'op': op,
+        'value': value,
+      };
+}
+
+class SmartPlaylistDto {
+  final int id;
+  final String name;
+  final bool matchAll;
+  final List<SmartPlaylistRule> rules;
+
+  const SmartPlaylistDto({
+    this.id = 0,
+    required this.name,
+    this.matchAll = true,
+    required this.rules,
+  });
+
+  factory SmartPlaylistDto.fromJson(Map<String, dynamic> j) => SmartPlaylistDto(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        name: j['name'] as String? ?? '',
+        matchAll: j['match_all'] as bool? ?? true,
+        rules: (j['rules'] as List<dynamic>?)
+                ?.map((e) => SmartPlaylistRule.fromJson(e as Map<String, dynamic>))
+                .toList() ??
+            const [],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'match_all': matchAll,
+        'rules': rules.map((e) => e.toJson()).toList(),
+      };
+}
+
+class PlaylistDto {
+  final int id;
+  final String name;
+  final String source;
+  final String? externalId;
+  final int trackCount;
+
+  const PlaylistDto({
+    required this.id,
+    required this.name,
+    required this.source,
+    this.externalId,
+    required this.trackCount,
+  });
+
+  factory PlaylistDto.fromJson(Map<String, dynamic> j) => PlaylistDto(
+        id: (j['id'] as num?)?.toInt() ?? 0,
+        name: j['name'] as String? ?? '',
+        source: j['source'] as String? ?? 'local',
+        externalId: j['external_id'] as String?,
+        trackCount: (j['track_count'] as num?)?.toInt() ?? 0,
+      );
 }
 
 class EqConfig {
@@ -381,6 +556,14 @@ class _FfiWorker {
     final scanFolder = lib.lookupFunction<_ScanFolderNative, _ScanFolderDart>('obplayer_scan_folder');
     final queryTracks = lib.lookupFunction<_QueryTracksNative, _QueryTracksDart>('obplayer_query_tracks_json');
     final loadThumb = lib.lookupFunction<_LoadThumbNative, _LoadThumbDart>('obplayer_load_thumbnail');
+    final resolvePlay = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_resolve_and_play_json');
+    final searchHifi = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_search_hifi_json');
+    final searchYtm = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_search_ytm_json');
+    final importYtm = lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_import_ytm_query');
+    final downloadFlac = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_download_hifi_flac');
+    final spotifyConnect = lib.lookupFunction<_SpotifyConnectNative, _SpotifyConnectDart>('obplayer_spotify_connect');
+    final spotifySync = lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_spotify_sync');
+    final spotifyImportUrl = lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_spotify_import_url');
 
     final rx = ReceivePort();
     parentReady.send(rx.sendPort);
@@ -436,7 +619,56 @@ class _FfiWorker {
             }
             break;
           default:
-            msg.reply.send([msg.id, null]);
+            if (msg.op == 'resolve_and_play' ||
+                msg.op == 'search_hifi' ||
+                msg.op == 'search_ytm' ||
+                msg.op == 'download_flac' ||
+                msg.op == 'spotify_import_url') {
+              final argPtr = (msg.args['arg'] as String).toNativeUtf8();
+              Pointer<Utf8> resPtr = nullptr;
+              try {
+                resPtr = switch (msg.op) {
+                  'resolve_and_play' => resolvePlay(handle, argPtr),
+                  'search_hifi' => searchHifi(handle, argPtr),
+                  'search_ytm' => searchYtm(handle, argPtr),
+                  'download_flac' => downloadFlac(handle, argPtr),
+                  _ => spotifyImportUrl(handle, argPtr),
+                };
+                msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
+              } finally {
+                calloc.free(argPtr);
+                if (resPtr != nullptr) freeStr(resPtr);
+              }
+            } else if (msg.op == 'import_ytm') {
+              final argPtr = (msg.args['arg'] as String).toNativeUtf8();
+              try {
+                msg.reply.send([msg.id, importYtm(handle, argPtr)]);
+              } finally {
+                calloc.free(argPtr);
+              }
+            } else if (msg.op == 'spotify_connect') {
+              final cidPtr = (msg.args['cid'] as String).toNativeUtf8();
+              final uriPtr = (msg.args['uri'] as String).toNativeUtf8();
+              Pointer<Utf8> resPtr = nullptr;
+              try {
+                resPtr = spotifyConnect(handle, cidPtr, uriPtr);
+                msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
+              } finally {
+                calloc.free(cidPtr);
+                calloc.free(uriPtr);
+                if (resPtr != nullptr) freeStr(resPtr);
+              }
+            } else if (msg.op == 'spotify_sync') {
+              Pointer<Utf8> resPtr = nullptr;
+              try {
+                resPtr = spotifySync(handle);
+                msg.reply.send([msg.id, resPtr == nullptr ? '{}' : resPtr.toDartString()]);
+              } finally {
+                if (resPtr != nullptr) freeStr(resPtr);
+              }
+            } else {
+              msg.reply.send([msg.id, null]);
+            }
         }
       } catch (_) {
         msg.reply.send([msg.id, null]);
@@ -463,6 +695,18 @@ class ObPlayerBridge {
   late final _SaveDeviceEqDart _saveDeviceEq;
   late final _LoadDeviceEqDart _loadDeviceEq;
   late final _PickFolderDart _pickFolder;
+  late final _IntOneStrDart _saveOverride;
+  late final _GetStrDart _hifiInstancesJson;
+  late final _UpsertHifiDart _upsertHifi;
+  late final _IntOneStrDart _removeHifi;
+  late final _GetStrDart _getOnlineSettings;
+  late final _IntOneStrDart _saveOnlineSettings;
+  late final _CacheBytesDart _cacheBytes;
+  late final _ClearCacheDart _clearCache;
+  late final _GetStrDart _listPlaylists;
+  late final _GetStrDart _listSmartPlaylists;
+  late final _IntOneStrDart _saveSmartPlaylist;
+  late final _TwoStrDart _evalSmartPlaylist;
 
   _FfiWorker? _dbWorker;
   _FfiWorker? _thumbWorker;
@@ -482,6 +726,18 @@ class ObPlayerBridge {
     _saveDeviceEq = _lib.lookupFunction<_SaveDeviceEqNative, _SaveDeviceEqDart>('obplayer_save_device_eq');
     _loadDeviceEq = _lib.lookupFunction<_LoadDeviceEqNative, _LoadDeviceEqDart>('obplayer_load_device_eq');
     _pickFolder = _lib.lookupFunction<_PickFolderNative, _PickFolderDart>('obplayer_pick_folder');
+    _saveOverride = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_override_json');
+    _hifiInstancesJson = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_hifi_instances_json');
+    _upsertHifi = _lib.lookupFunction<_UpsertHifiNative, _UpsertHifiDart>('obplayer_upsert_hifi_instance');
+    _removeHifi = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_remove_hifi_instance');
+    _getOnlineSettings = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_get_online_settings_json');
+    _saveOnlineSettings = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_online_settings_json');
+    _cacheBytes = _lib.lookupFunction<_CacheBytesNative, _CacheBytesDart>('obplayer_cache_bytes');
+    _clearCache = _lib.lookupFunction<_ClearCacheNative, _ClearCacheDart>('obplayer_clear_cache');
+    _listPlaylists = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_list_playlists_json');
+    _listSmartPlaylists = _lib.lookupFunction<_GetStrNative, _GetStrDart>('obplayer_list_smart_playlists_json');
+    _saveSmartPlaylist = _lib.lookupFunction<_IntOneStrNative, _IntOneStrDart>('obplayer_save_smart_playlist_json');
+    _evalSmartPlaylist = _lib.lookupFunction<_TwoStrNative, _TwoStrDart>('obplayer_eval_smart_playlist_json');
   }
 
   static Future<ObPlayerBridge> open({String? dataDir}) async {
@@ -606,6 +862,174 @@ class ObPlayerBridge {
     if (ptr == nullptr) return null;
     final path = _takeString(ptr);
     return path.isEmpty ? null : path;
+  }
+
+  // --- Milestone 2 Async & Sync APIs ---
+  Future<Map<String, dynamic>> resolveAndPlay(
+    TrackDto track, {
+    List<TrackDto>? queue,
+    int? queueIndex,
+  }) async {
+    final payload = jsonEncode({
+      'track': track.toQueuedJson(),
+      'queue': queue?.map((e) => e.toQueuedJson()).toList(),
+      'queue_index': queueIndex,
+    });
+    final res = await _dbWorker!.call('resolve_and_play', {'arg': payload}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<List<Map<String, dynamic>>> searchHifi(String query) async {
+    final res = await _dbWorker!.call('search_hifi', {'arg': query}) as String?;
+    if (res == null) return [];
+    return (jsonDecode(res) as List<dynamic>).cast<Map<String, dynamic>>();
+  }
+
+  Future<List<Map<String, dynamic>>> searchYtm(String query) async {
+    final res = await _dbWorker!.call('search_ytm', {'arg': query}) as String?;
+    if (res == null) return [];
+    return (jsonDecode(res) as List<dynamic>).cast<Map<String, dynamic>>();
+  }
+
+  Future<int> importYtmQuery(String query) async {
+    return (await _dbWorker!.call('import_ytm', {'arg': query}) as int?) ?? 0;
+  }
+
+  Future<Map<String, dynamic>> downloadHifiFlac({
+    required String trackId,
+    required String title,
+    required String artist,
+    required String album,
+    String? coverUrl,
+  }) async {
+    final payload = jsonEncode({
+      'track_id': trackId,
+      'title': title,
+      'artist': artist,
+      'album': album,
+      'cover_url': coverUrl,
+    });
+    final res = await _dbWorker!.call('download_flac', {'arg': payload}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> spotifyConnect(String clientId,
+      {String redirectUri = 'http://127.0.0.1:43821/callback'}) async {
+    final res = await _dbWorker!.call('spotify_connect', {
+      'cid': clientId,
+      'uri': redirectUri,
+    }) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> spotifySync() async {
+    final res = await _dbWorker!.call('spotify_sync', {}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> spotifyImportUrl(String url) async {
+    final res = await _dbWorker!.call('spotify_import_url', {'arg': url}) as String?;
+    return res == null ? {} : jsonDecode(res) as Map<String, dynamic>;
+  }
+
+  void saveOverride({
+    required String trackKey,
+    required String provider,
+    required String streamId,
+    required String matchedTitle,
+    required String matchedArtist,
+  }) {
+    final ptr = jsonEncode({
+      'track_key': trackKey,
+      'provider': provider,
+      'stream_id': streamId,
+      'matched_title': matchedTitle,
+      'matched_artist': matchedArtist,
+    }).toNativeUtf8();
+    try {
+      _saveOverride(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  List<HifiInstanceDto> listHifiInstances() {
+    final str = _takeString(_hifiInstancesJson(_handle), fallback: '[]');
+    return (jsonDecode(str) as List<dynamic>)
+        .map((e) => HifiInstanceDto.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void upsertHifiInstance(String url, {int priority = 0, bool enabled = true}) {
+    final ptr = url.toNativeUtf8();
+    try {
+      _upsertHifi(_handle, ptr, priority, enabled);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  void removeHifiInstance(String url) {
+    final ptr = url.toNativeUtf8();
+    try {
+      _removeHifi(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  OnlineSettingsDto getOnlineSettings() {
+    final str = _takeString(_getOnlineSettings(_handle), fallback: '{}');
+    return OnlineSettingsDto.fromJson(jsonDecode(str) as Map<String, dynamic>);
+  }
+
+  void saveOnlineSettings(OnlineSettingsDto s) {
+    final ptr = jsonEncode(s.toJson()).toNativeUtf8();
+    try {
+      _saveOnlineSettings(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  int cacheBytes() => _cacheBytes(_handle);
+  void clearCache() => _clearCache(_handle);
+
+  List<PlaylistDto> listPlaylists() {
+    final str = _takeString(_listPlaylists(_handle), fallback: '[]');
+    return (jsonDecode(str) as List<dynamic>)
+        .map((e) => PlaylistDto.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  List<SmartPlaylistDto> listSmartPlaylists() {
+    final str = _takeString(_listSmartPlaylists(_handle), fallback: '[]');
+    return (jsonDecode(str) as List<dynamic>)
+        .map((e) => SmartPlaylistDto.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  void saveSmartPlaylist(SmartPlaylistDto sp) {
+    final ptr = jsonEncode(sp.toJson()).toNativeUtf8();
+    try {
+      _saveSmartPlaylist(_handle, ptr);
+    } finally {
+      calloc.free(ptr);
+    }
+  }
+
+  List<TrackDto> evaluateSmartPlaylist(SmartPlaylistDto sp) {
+    final ptr = jsonEncode(sp.toJson()).toNativeUtf8();
+    Pointer<Utf8> resPtr = nullptr;
+    try {
+      resPtr = _evalSmartPlaylist(_handle, ptr);
+      if (resPtr == nullptr) return [];
+      final list = jsonDecode(resPtr.toDartString()) as List<dynamic>;
+      return list.map((e) => TrackDto.fromJson(e as Map<String, dynamic>)).toList();
+    } finally {
+      calloc.free(ptr);
+      if (resPtr != nullptr) _freeString(resPtr);
+    }
   }
 
   void dispose() {

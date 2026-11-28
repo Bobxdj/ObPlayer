@@ -65,6 +65,20 @@ pub struct QueuedTrack {
     pub disc_number: Option<u32>,
     pub duration_secs: f64,
     pub replay_gain: ReplayGainInfo,
+    #[serde(default = "default_source")]
+    pub source: String,
+    #[serde(default)]
+    pub isrc: Option<String>,
+    #[serde(default)]
+    pub spotify_uri: Option<String>,
+    #[serde(default)]
+    pub yt_video_id: Option<String>,
+    #[serde(default)]
+    pub is_podcast: bool,
+}
+
+fn default_source() -> String {
+    "local".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
