@@ -1,0 +1,64 @@
+# ==============================================================================
+# ObPlayer .gitignore (Security & Cleanliness First)
+# ==============================================================================
+
+# --- Secrets, Credentials & Environment ---
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+secrets.json
+credentials.json
+*oauth*token*
+*token_cache*
+
+# --- User Data, Databases & Media Caches ---
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.flac
+*.mp3
+*.wav
+*.aiff
+*.alac
+*.m4a
+*.ogg
+*.opus
+cache/
+audio_cache/
+lyrics_cache/
+artwork_cache/
+downloads/
+
+# --- Rust Build Outputs ---
+target/
+Cargo.lock
+*.pdb
+*.dll
+*.lib
+*.exp
+*.so
+*.dylib
+
+# --- Flutter / Dart Build Outputs ---
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/windows/flutter/ephemeral/
+app/linux/flutter/ephemeral/
+app/macos/Flutter/ephemeral/
+.dart_tool/
+build/
+
+# --- Node / Misc ---
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
+*.log
