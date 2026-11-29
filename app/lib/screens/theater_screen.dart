@@ -72,7 +72,13 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
 
   final ScrollController _lyricsScroll = ScrollController();
   final List<GlobalKey> _lineKeys = [];
-  int _lastActiveLine = -1;
+  /// Active lyric index. The line list rebuilds only when this changes.
+  final ValueNotifier<int> _activeLine = ValueNotifier<int>(-1);
+  /// Instrumental gap marker: -2 none, -1 before the first line, i >= 0 gap
+  /// after line i. Drives the breathing-dots indicator.
+  final ValueNotifier<int> _gapLine = ValueNotifier<int>(-2);
+  late final Listenable _lyricsRevision = Listenable.merge([_activeLine, _gapLine]);
+  List<List<LyricWord>> _wordsCache = const [];
   final FocusNode _focusNode = FocusNode();
   late final AnimationController _ambientDriftCtrl;
 
@@ -86,6 +92,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     _loadForTrack();
     _startAnimPoller();
     _scheduleIdleHide();
+    widget.bridge.telemetry.addListener(_onTelemetryTick);
   }
 
   @override
@@ -196,7 +203,8 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     _loadedKey = track.path;
     final maxDim = _staticMaxDimForQuality(widget.visualSettings.coverQuality);
     if (resetVisual) {
-      _lastActiveLine = -1;
+      _activeLine.value = -1;
+      _gapLine.value = -2;
       _clearAnimImage();
       setState(() {
         _loadingMeta = true;
@@ -228,6 +236,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     setState(() {
       _staticCover = thumb;
       _lyrics = lyrics;
+      _wordsCache = lyrics?.lines.map(_effectiveWords).toList() ?? const [];
       _artwork = art;
       _loadingMeta = false;
     });
@@ -242,11 +251,14 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
 
   @override
   void dispose() {
+    widget.bridge.telemetry.removeListener(_onTelemetryTick);
     _animTicker?.dispose();
     _idleTimer?.cancel();
     _ambientDriftCtrl.dispose();
     _staticFadeTimer?.cancel();
     _showStaticCover.dispose();
+    _activeLine.dispose();
+    _gapLine.dispose();
     _animImage.value?.dispose();
     _animImage.dispose();
     _lyricsScroll.dispose();
@@ -1078,6 +1090,73 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     );
   }
 
+  /// Same active-line rules as before, extracted so it runs once per
+  /// telemetry tick instead of once per widget rebuild.
+  int _computeActiveIdx(LyricsDocument doc, int posMs) {
+    if (!doc.isLineSynced) return -1;
+    for (int i = 0; i < doc.lines.length; i++) {
+      if (posMs >= doc.lines[i].startMs && posMs < doc.lines[i].endMs) {
+        return i;
+      }
+    }
+    for (int i = doc.lines.length - 1; i >= 0; i--) {
+      if (posMs >= doc.lines[i].startMs) {
+        final gapToNext = i + 1 < doc.lines.length
+            ? doc.lines[i + 1].startMs - doc.lines[i].endMs
+            : 0;
+        if (gapToNext < 3000 || posMs < doc.lines[i].endMs + 800) return i;
+        break;
+      }
+    }
+    return -1;
+  }
+
+  int _computeGapLine(LyricsDocument doc, int posMs) {
+    if (doc.lines.isEmpty) return -2;
+    if (posMs < doc.lines.first.startMs) {
+      return doc.lines.first.startMs >= 3000 ? -1 : -2;
+    }
+    for (int i = 0; i < doc.lines.length - 1; i++) {
+      if (posMs >= doc.lines[i].endMs &&
+          posMs < doc.lines[i + 1].startMs &&
+          doc.lines[i + 1].startMs - doc.lines[i].endMs >= 3000) {
+        return i;
+      }
+    }
+    return -2;
+  }
+
+  void _onTelemetryTick() {
+    final doc = _lyrics;
+    if (doc == null || doc.lines.isEmpty) return;
+    final posMs = (widget.bridge.telemetry.position * 1000.0).round() +
+        widget.visualSettings.lyricsOffsetMs;
+    final active = _computeActiveIdx(doc, posMs);
+    if (active != _activeLine.value) {
+      _activeLine.value = active;
+      if (active >= 0) _scrollToActiveLine(active);
+    }
+    final gap = _computeGapLine(doc, posMs);
+    if (gap != _gapLine.value) _gapLine.value = gap;
+  }
+
+  void _scrollToActiveLine(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || index >= _lineKeys.length) return;
+      final ctx = _lineKeys[index].currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          alignment: 0.45,
+          duration: widget.tokens.reduceMotion
+              ? Duration.zero
+              : const Duration(milliseconds: 580),
+          curve: const Cubic(0.22, 1.0, 0.36, 1.0),
+        );
+      }
+    });
+  }
+
   Widget _buildLyricsColumn(double vw, double vh, bool lowGpu) {
     if (_loadingMeta) {
       return const Center(child: CircularProgressIndicator(color: Colors.white70));
@@ -1106,57 +1185,13 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
         colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
       ).createShader(bounds),
       blendMode: BlendMode.dstIn,
+      // Rebuilds only when the active line or the instrumental-gap marker
+      // changes, never once per telemetry frame.
       child: AnimatedBuilder(
-        animation: widget.bridge.telemetry,
+        animation: _lyricsRevision,
         builder: (context, _) {
-          final posMs = (widget.bridge.telemetry.position * 1000.0).round() +
-              widget.visualSettings.lyricsOffsetMs;
-
-          int activeIdx = -1;
-          if (doc.isLineSynced) {
-            for (int i = 0; i < doc.lines.length; i++) {
-              if (posMs >= doc.lines[i].startMs && posMs < doc.lines[i].endMs) {
-                activeIdx = i;
-                break;
-              }
-            }
-            if (activeIdx == -1 && doc.lines.isNotEmpty) {
-              for (int i = doc.lines.length - 1; i >= 0; i--) {
-                if (posMs >= doc.lines[i].startMs) {
-                  final gapToNext = i + 1 < doc.lines.length
-                      ? doc.lines[i + 1].startMs - doc.lines[i].endMs
-                      : 0;
-                  if (gapToNext < 3000 || posMs < doc.lines[i].endMs + 800) {
-                    activeIdx = i;
-                  }
-                  break;
-                }
-              }
-            }
-          }
-
-          if (activeIdx >= 0 && activeIdx != _lastActiveLine) {
-            _lastActiveLine = activeIdx;
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (!mounted || activeIdx >= _lineKeys.length) return;
-              final ctx = _lineKeys[activeIdx].currentContext;
-              if (ctx != null) {
-                Scrollable.ensureVisible(
-                  ctx,
-                  alignment: 0.45,
-                  duration: widget.tokens.reduceMotion
-                      ? Duration.zero
-                      : const Duration(milliseconds: 580),
-                  curve: const Cubic(0.22, 1.0, 0.36, 1.0),
-                );
-              }
-            });
-          }
-
-          final inInstrumentalGap = activeIdx == -1 &&
-              doc.lines.isNotEmpty &&
-              posMs < doc.lines.first.startMs &&
-              doc.lines.first.startMs >= 3000;
+          final activeIdx = _activeLine.value;
+          final gapLine = _gapLine.value;
 
           return SingleChildScrollView(
             controller: _lyricsScroll,
@@ -1164,31 +1199,31 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (inInstrumentalGap)
+                if (gapLine == -1)
                   _BreathingDotsIndicator(controller: _ambientDriftCtrl),
                 for (int i = 0; i < doc.lines.length; i++) ...[
-                  _LyricLineView(
-                    key: i < _lineKeys.length ? _lineKeys[i] : null,
-                    line: doc.lines[i],
-                    words: _effectiveWords(doc.lines[i]),
-                    isActive: i == activeIdx,
-                    distance: activeIdx >= 0 ? (i - activeIdx).abs() : (i + 1),
-                    posMs: posMs,
-                    fontSize: fontSize,
-                    lowGpu: lowGpu,
-                    onTap: () {
-                      if (doc.isLineSynced) {
-                        widget.bridge.sendCommand({
-                          'cmd': 'seek',
-                          'secs': (doc.lines[i].startMs / 1000.0).clamp(0.0, 99999.0),
-                        });
-                      }
-                    },
+                  RepaintBoundary(
+                    child: _LyricLineView(
+                      key: i < _lineKeys.length ? _lineKeys[i] : null,
+                      line: doc.lines[i],
+                      words: i < _wordsCache.length ? _wordsCache[i] : const [],
+                      isActive: i == activeIdx,
+                      distance: activeIdx >= 0 ? (i - activeIdx).abs() : (i + 1),
+                      telemetry: widget.bridge.telemetry,
+                      lyricsOffsetMs: widget.visualSettings.lyricsOffsetMs,
+                      fontSize: fontSize,
+                      lowGpu: lowGpu,
+                      onTap: () {
+                        if (doc.isLineSynced) {
+                          widget.bridge.sendCommand({
+                            'cmd': 'seek',
+                            'secs': (doc.lines[i].startMs / 1000.0).clamp(0.0, 99999.0),
+                          });
+                        }
+                      },
+                    ),
                   ),
-                  if (i + 1 < doc.lines.length &&
-                      doc.lines[i + 1].startMs - doc.lines[i].endMs >= 3000 &&
-                      posMs >= doc.lines[i].endMs &&
-                      posMs < doc.lines[i + 1].startMs)
+                  if (gapLine == i)
                     _BreathingDotsIndicator(controller: _ambientDriftCtrl),
                 ],
               ],
@@ -1205,7 +1240,8 @@ class _LyricLineView extends StatelessWidget {
   final List<LyricWord> words;
   final bool isActive;
   final int distance;
-  final int posMs;
+  final TelemetryNotifier telemetry;
+  final int lyricsOffsetMs;
   final double fontSize;
   final bool lowGpu;
   final VoidCallback onTap;
@@ -1216,7 +1252,8 @@ class _LyricLineView extends StatelessWidget {
     required this.words,
     required this.isActive,
     required this.distance,
-    required this.posMs,
+    required this.telemetry,
+    required this.lyricsOffsetMs,
     required this.fontSize,
     required this.lowGpu,
     required this.onTap,
@@ -1227,67 +1264,77 @@ class _LyricLineView extends StatelessWidget {
     final targetOpacity = isActive
         ? 1.0
         : (distance == 1 ? 0.45 : (distance == 2 ? 0.30 : 0.20));
-    final targetBlur = lowGpu || isActive
+    // Blur only lines within 3 of the active line; farther lines are just
+    // faded, which keeps the expensive ImageFiltered layers few.
+    final targetBlur = lowGpu || isActive || distance > 3
         ? 0.0
         : (distance == 1 ? 0.5 : (distance == 2 ? 1.5 : 3.8));
     final targetScale = isActive ? 1.0 : 0.96;
 
     Widget content;
     if (isActive && words.isNotEmpty) {
-      content = Wrap(
-        spacing: fontSize * 0.24,
-        runSpacing: 4,
-        children: words.map((w) {
-          final span = math.max(1, w.endMs - w.startMs);
-          final p = ((posMs - w.startMs) / span).clamp(0.0, 1.0);
-          final lift = p > 0.0 && p < 1.0 ? math.sin(math.pi * p) : 0.0;
+      // Only the active line listens to the per-frame position, and only to
+      // drive its word-fill sweep. Inactive lines never see posMs.
+      content = AnimatedBuilder(
+        animation: telemetry,
+        builder: (context, _) {
+          final posMs = (telemetry.position * 1000.0).round() + lyricsOffsetMs;
+          return Wrap(
+            spacing: fontSize * 0.24,
+            runSpacing: 4,
+            children: words.map((w) {
+              final span = math.max(1, w.endMs - w.startMs);
+              final p = ((posMs - w.startMs) / span).clamp(0.0, 1.0);
+              final lift = p > 0.0 && p < 1.0 ? math.sin(math.pi * p) : 0.0;
 
-          Widget wordText = Text(
-            w.text,
-            style: TextStyle(
-              fontSize: fontSize,
-              height: 1.14,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -1.1,
-              color: Colors.white,
-              shadows: lift > 0.05
-                  ? [
-                      Shadow(
-                        blurRadius: 14 * lift,
-                        color: Colors.white.withValues(alpha: 0.38 * lift),
-                      ),
-                    ]
-                  : null,
-            ),
+              Widget wordText = Text(
+                w.text,
+                style: TextStyle(
+                  fontSize: fontSize,
+                  height: 1.14,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -1.1,
+                  color: Colors.white,
+                  shadows: lift > 0.05
+                      ? [
+                          Shadow(
+                            blurRadius: 14 * lift,
+                            color: Colors.white.withValues(alpha: 0.38 * lift),
+                          ),
+                        ]
+                      : null,
+                ),
+              );
+
+              if (p <= 0.0) {
+                wordText = Opacity(opacity: 0.45, child: wordText);
+              } else if (p < 1.0) {
+                final edgeLow = (p - 0.06).clamp(0.0, 1.0);
+                final edgeHigh = (p + 0.06).clamp(0.0, 1.0);
+                wordText = ShaderMask(
+                  shaderCallback: (bounds) => LinearGradient(
+                    begin: Alignment.centerLeft,
+                    end: Alignment.centerRight,
+                    stops: [0.0, edgeLow, edgeHigh, 1.0],
+                    colors: [
+                      Colors.white,
+                      Colors.white,
+                      Colors.white.withValues(alpha: 0.45),
+                      Colors.white.withValues(alpha: 0.45),
+                    ],
+                  ).createShader(bounds),
+                  blendMode: BlendMode.srcIn,
+                  child: wordText,
+                );
+              }
+
+              return Transform.translate(
+                offset: Offset(0, -1.6 * lift),
+                child: wordText,
+              );
+            }).toList(),
           );
-
-          if (p <= 0.0) {
-            wordText = Opacity(opacity: 0.45, child: wordText);
-          } else if (p < 1.0) {
-            final edgeLow = (p - 0.06).clamp(0.0, 1.0);
-            final edgeHigh = (p + 0.06).clamp(0.0, 1.0);
-            wordText = ShaderMask(
-              shaderCallback: (bounds) => LinearGradient(
-                begin: Alignment.centerLeft,
-                end: Alignment.centerRight,
-                stops: [0.0, edgeLow, edgeHigh, 1.0],
-                colors: [
-                  Colors.white,
-                  Colors.white,
-                  Colors.white.withValues(alpha: 0.45),
-                  Colors.white.withValues(alpha: 0.45),
-                ],
-              ).createShader(bounds),
-              blendMode: BlendMode.srcIn,
-              child: wordText,
-            );
-          }
-
-          return Transform.translate(
-            offset: Offset(0, -1.6 * lift),
-            child: wordText,
-          );
-        }).toList(),
+        },
       );
     } else {
       content = Text(
