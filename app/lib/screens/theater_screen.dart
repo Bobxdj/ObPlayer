@@ -632,8 +632,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
           return Stack(
             fit: StackFit.expand,
             children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 900),
+              DecoratedBox(
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: alignA,
