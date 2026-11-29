@@ -47,6 +47,10 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
   /// Latest animated-cover frame. A notifier (not setState) so a new video
   /// frame repaints only the cover subtree, never the whole screen.
   final ValueNotifier<ui.Image?> _animImage = ValueNotifier<ui.Image?>(null);
+  /// True while the static cover should still be painted underneath the
+  /// video fade-in. Flipped off once the first video frame is visible.
+  final ValueNotifier<bool> _showStaticCover = ValueNotifier<bool>(true);
+  Timer? _staticFadeTimer;
   bool _decodingFrame = false;
   bool _loadingMeta = false;
   Ticker? _animTicker;
@@ -164,12 +168,21 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
   void _setAnimImage(ui.Image image) {
     final prev = _animImage.value;
     _animImage.value = image;
-    if (prev != null) {
+    if (prev == null) {
+      // Keep the static cover under the fade-in, then stop painting it
+      // entirely so a playing video never draws two full-size layers.
+      _staticFadeTimer?.cancel();
+      _staticFadeTimer = Timer(const Duration(milliseconds: 600), () {
+        if (mounted) _showStaticCover.value = false;
+      });
+    } else {
       WidgetsBinding.instance.addPostFrameCallback((_) => prev.dispose());
     }
   }
 
   void _clearAnimImage() {
+    _staticFadeTimer?.cancel();
+    _showStaticCover.value = true;
     final prev = _animImage.value;
     _animImage.value = null;
     if (prev != null) {
@@ -232,6 +245,8 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     _animTicker?.dispose();
     _idleTimer?.cancel();
     _ambientDriftCtrl.dispose();
+    _staticFadeTimer?.cancel();
+    _showStaticCover.dispose();
     _animImage.value?.dispose();
     _animImage.dispose();
     _lyricsScroll.dispose();
@@ -476,6 +491,10 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                 builder: (context, constraints) {
                   final vw = constraints.maxWidth;
                   final vh = constraints.maxHeight;
+                  // Physical pixel height of the screen: decode the static cover
+                  // at exactly the size it is displayed at instead of 2400px.
+                  final coverCacheHeight =
+                      (vh * MediaQuery.devicePixelRatioOf(context)).round();
 
                   return Stack(
                     fit: StackFit.expand,
@@ -489,7 +508,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                         top: 0,
                         bottom: 0,
                         width: vw * 0.65,
-                        child: _buildFeatheredLeftCover(lowGpu),
+                        child: _buildFeatheredLeftCover(lowGpu, coverCacheHeight),
                       ),
 
                       // Optional MilkDrop Visualizer if enabled in quick settings
@@ -621,7 +640,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     );
   }
 
-  Widget _buildFeatheredLeftCover(bool lowGpu) {
+  Widget _buildFeatheredLeftCover(bool lowGpu, int cacheHeight) {
     return ShaderMask(
       shaderCallback: (bounds) => const LinearGradient(
         begin: Alignment.centerLeft,
@@ -641,8 +660,14 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // Static hi-res fallback always stays crisp underneath while animated frames stream in
-            _buildStaticCoverWidget(),
+            // Static hi-res fallback painted only until the first video frame
+            // has faded in; after that the video is the only cover layer.
+            ValueListenableBuilder<bool>(
+              valueListenable: _showStaticCover,
+              builder: (context, showStatic, _) => showStatic
+                  ? _buildStaticCoverWidget(cacheHeight)
+                  : const SizedBox.shrink(),
+            ),
             ValueListenableBuilder<ui.Image?>(
               valueListenable: _animImage,
               builder: (context, image, _) {
@@ -681,7 +706,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     );
   }
 
-  Widget _buildStaticCoverWidget() {
+  Widget _buildStaticCoverWidget(int cacheHeight) {
     final preferOnline2400 =
         _artwork.staticCoverUrl != null && widget.visualSettings.coverQuality != 'low';
     if (preferOnline2400) {
@@ -689,12 +714,14 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
         _artwork.staticCoverUrl!,
         fit: BoxFit.cover,
         gaplessPlayback: true,
+        cacheHeight: cacheHeight,
         filterQuality: FilterQuality.high,
         errorBuilder: (_, _, _) => _staticCover != null
             ? Image.memory(
                 _staticCover!,
                 fit: BoxFit.cover,
                 gaplessPlayback: true,
+                cacheHeight: cacheHeight,
                 filterQuality: FilterQuality.high,
               )
             : const SizedBox.shrink(),
@@ -705,6 +732,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
         _staticCover!,
         fit: BoxFit.cover,
         gaplessPlayback: true,
+        cacheHeight: cacheHeight,
         filterQuality: FilterQuality.high,
       );
     }
@@ -713,6 +741,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
         _artwork.staticCoverUrl!,
         fit: BoxFit.cover,
         gaplessPlayback: true,
+        cacheHeight: cacheHeight,
         filterQuality: FilterQuality.high,
       );
     }
