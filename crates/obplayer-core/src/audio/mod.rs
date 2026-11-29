@@ -82,6 +82,15 @@ fn default_source() -> String {
     "local".to_string()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SleepTimerMode {
@@ -123,6 +132,8 @@ pub struct PlaybackStateDto {
     pub channels: u16,
     #[serde(default = "default_speed")]
     pub playback_speed: f32,
+    #[serde(default)]
+    pub repeat_mode: RepeatMode,
     pub status_message: Option<String>,
 }
 

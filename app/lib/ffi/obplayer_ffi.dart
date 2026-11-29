@@ -744,6 +744,13 @@ class AudioDeviceInfo {
       );
 }
 
+/// Repeat mode sent to the engine via `{'cmd': 'set_repeat', 'mode': ...}`.
+class RepeatMode {
+  static const off = 'off';
+  static const all = 'all';
+  static const one = 'one';
+}
+
 class PlaybackStateDto {
   final bool isPlaying;
   final double positionSecs;
@@ -767,6 +774,7 @@ class PlaybackStateDto {
   final int sampleRate;
   final int channels;
   final double playbackSpeed;
+  final String repeatMode;
   final String? statusMessage;
 
   PlaybackStateDto({
@@ -792,6 +800,7 @@ class PlaybackStateDto {
     this.sampleRate = 0,
     this.channels = 0,
     this.playbackSpeed = 1.0,
+    this.repeatMode = RepeatMode.off,
     this.statusMessage,
   }) : eq = eq ?? EqConfig();
 
@@ -827,6 +836,7 @@ class PlaybackStateDto {
         sampleRate: (j['sample_rate'] as num?)?.toInt() ?? 0,
         channels: (j['channels'] as num?)?.toInt() ?? 0,
         playbackSpeed: (j['playback_speed'] as num?)?.toDouble() ?? 1.0,
+        repeatMode: j['repeat_mode'] as String? ?? RepeatMode.off,
         statusMessage: j['status_message'] as String?,
       );
 
@@ -853,6 +863,7 @@ class PlaybackStateDto {
         sampleRate: sampleRate,
         channels: channels,
         playbackSpeed: playbackSpeed,
+        repeatMode: repeatMode,
         statusMessage: statusMessage,
       );
 }

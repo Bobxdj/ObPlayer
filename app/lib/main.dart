@@ -152,6 +152,7 @@ class _ObPlayerAppState extends State<ObPlayerApp> with SingleTickerProviderStat
         prev.sampleRate != next.sampleRate ||
         prev.channels != next.channels ||
         (prev.playbackSpeed - next.playbackSpeed).abs() > 1e-4 ||
+        prev.repeatMode != next.repeatMode ||
         prev.sleepTimerActive != next.sleepTimerActive ||
         prev.sleepTimerEndOfTrack != next.sleepTimerEndOfTrack ||
         prev.statusMessage != next.statusMessage;

@@ -24,6 +24,9 @@ enum DecoderBackend {
         child: Option<Child>,
         stdout: Option<std::process::ChildStdout>,
         raw_buf: Vec<u8>,
+        /// Leftover bytes from the previous read that are not a full f32.
+        /// Prepended to the next read so sample alignment never breaks.
+        remainder: Vec<u8>,
     },
 }
 
@@ -120,6 +123,7 @@ impl AudioDecoder {
                 child: Some(child),
                 stdout: Some(stdout),
                 raw_buf: vec![0u8; 4096 * 4],
+                remainder: Vec::with_capacity(3),
             },
             sample_rate: 48000,
             channels: 2,
@@ -182,22 +186,35 @@ impl AudioDecoder {
             DecoderBackend::FfmpegPcm {
                 stdout,
                 raw_buf,
+                remainder,
                 ..
             } => {
                 let Some(ref mut reader) = stdout else {
                     return Ok(false);
                 };
-                let n = reader
-                    .read(raw_buf)
-                    .map_err(|e| ObError::Decoder(format!("ffmpeg read: {e}")))?;
-                if n == 0 {
-                    return Ok(false);
+                loop {
+                    // Start with the leftover bytes from the previous read so
+                    // sample alignment survives reads that are not multiples of 4.
+                    let mut data = Vec::with_capacity(raw_buf.len() + 3);
+                    data.extend_from_slice(remainder);
+                    let n = reader
+                        .read(raw_buf)
+                        .map_err(|e| ObError::Decoder(format!("ffmpeg read: {e}")))?;
+                    if n > 0 {
+                        data.extend_from_slice(&raw_buf[..n]);
+                    }
+                    let (samples, new_rem) = take_f32_le(data);
+                    out.extend_from_slice(&samples);
+                    *remainder = new_rem;
+                    if n == 0 {
+                        // EOF: hand back whatever complete samples we have.
+                        return if out.is_empty() { Ok(false) } else { Ok(true) };
+                    }
+                    if !out.is_empty() {
+                        return Ok(true);
+                    }
+                    // Not EOF yet but no complete f32 available — read again.
                 }
-                let usable = n - (n % 4);
-                for &chunk in raw_buf[..usable].as_chunks::<4>().0 {
-                    out.push(f32::from_le_bytes(chunk));
-                }
-                Ok(!out.is_empty())
             }
         }
     }
@@ -228,6 +245,7 @@ impl AudioDecoder {
                 path,
                 child,
                 stdout,
+                remainder,
                 ..
             } => {
                 if let Some(mut c) = child.take() {
@@ -235,6 +253,7 @@ impl AudioDecoder {
                     let _ = c.wait();
                 }
                 *stdout = None;
+                remainder.clear();
                 let (c, out) = spawn_ffmpeg_pcm(path, secs)?;
                 *child = Some(c);
                 *stdout = Some(out);
@@ -278,6 +297,84 @@ fn spawn_ffmpeg_pcm(
         .take()
         .ok_or_else(|| ObError::Decoder("ffmpeg stdout missing".into()))?;
     Ok((child, stdout))
+}
+
+/// Splits a byte buffer into complete little-endian `f32` samples plus the 0-3
+/// leftover bytes that must be carried into the next read.
+fn take_f32_le(mut data: Vec<u8>) -> (Vec<f32>, Vec<u8>) {
+    let usable = data.len() - (data.len() % 4);
+    let rem = data.split_off(usable);
+    let samples = data
+        .chunks_exact(4)
+        .map(|chunk| f32::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    (samples, rem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_f32_le;
+
+    fn le_bytes(v: f32) -> [u8; 4] {
+        v.to_le_bytes()
+    }
+
+    #[test]
+    fn remainder_carries_bytes_across_reads() {
+        // First "read": 1 complete f32 + 2 leftover bytes.
+        let mut data = Vec::new();
+        data.extend_from_slice(&le_bytes(1.0));
+        data.extend_from_slice(&le_bytes(2.0)[..2]); // first 2 bytes of 2.0
+
+        let (samples, rem) = take_f32_le(data);
+        assert_eq!(samples, vec![1.0]);
+        assert_eq!(rem, le_bytes(2.0)[..2].to_vec());
+
+        // Second "read": the 2 pending bytes + the last 2 bytes of 2.0, forming it.
+        let mut data = rem.to_vec();
+        data.extend_from_slice(&le_bytes(2.0)[2..]);
+        let (samples, rem) = take_f32_le(data);
+        assert_eq!(samples, vec![2.0]);
+        assert!(rem.is_empty());
+    }
+
+    #[test]
+    fn remainder_handles_3_bytes_carry() {
+        // 3 leftover bytes then 1 more byte completes the sample.
+        let b = le_bytes(5.0);
+        let (samples, rem) = take_f32_le(b[..3].to_vec());
+        assert!(samples.is_empty());
+        assert_eq!(rem, b[..3].to_vec());
+
+        let (samples, rem) = take_f32_le(b.to_vec());
+        assert_eq!(samples, vec![5.0]);
+        assert!(rem.is_empty());
+    }
+
+    #[test]
+    fn remainder_handles_1_byte_carry() {
+        // 1 leftover byte + 3 more bytes completes the sample (no zero padding).
+        let b = le_bytes(7.25);
+        let (samples, rem) = take_f32_le(b[..1].to_vec());
+        assert!(samples.is_empty());
+        assert_eq!(rem, b[..1].to_vec());
+
+        let mut data = rem.clone();
+        data.extend_from_slice(&b[1..]);
+        let (samples, rem) = take_f32_le(data);
+        assert_eq!(samples, vec![7.25]);
+        assert!(rem.is_empty());
+    }
+
+    #[test]
+    fn exact_multiple_has_no_remainder() {
+        let mut data = Vec::new();
+        data.extend_from_slice(&le_bytes(1.0));
+        data.extend_from_slice(&le_bytes(2.5));
+        let (samples, rem) = take_f32_le(data);
+        assert_eq!(samples, vec![1.0, 2.5]);
+        assert!(rem.is_empty());
+    }
 }
 
 fn probe_duration_ffprobe(path: &Path) -> Option<f64> {

@@ -2,7 +2,7 @@
 
 use obplayer_core::audio::engine::HostCommand;
 use obplayer_core::audio::{
-    EqConfig, OutputMode, QueuedTrack, ReplayGainMode, SleepTimerMode, TELEMETRY_LEN,
+    EqConfig, OutputMode, QueuedTrack, RepeatMode, ReplayGainMode, SleepTimerMode, TELEMETRY_LEN,
 };
 use obplayer_core::db::{
     AudioMatchOverrideDto, DesktopSettingsDto, MediaVisualSettingsDto, OnlineSettingsDto,
@@ -251,6 +251,9 @@ enum FfiCommand {
     SetPlaybackSpeed {
         speed: f32,
     },
+    SetRepeat {
+        mode: RepeatMode,
+    },
 }
 
 #[no_mangle]
@@ -299,6 +302,7 @@ pub extern "C" fn obplayer_command_json(
         FfiCommand::SetCrossfade { secs, smart } => HostCommand::SetCrossfade { secs, smart },
         FfiCommand::SetSleepTimer { mode } => HostCommand::SetSleepTimer(mode),
         FfiCommand::SetPlaybackSpeed { speed } => HostCommand::SetPlaybackSpeed(speed),
+        FfiCommand::SetRepeat { mode } => HostCommand::SetRepeat(mode),
     };
     h.core.send_command(host_cmd);
     0

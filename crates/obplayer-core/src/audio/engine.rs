@@ -3,7 +3,7 @@ use super::eq::ParametricEq;
 use super::fft::{SpectrumAnalyzer, SPECTRUM_BANDS};
 use super::{
     AudioDeviceInfo, EqConfig, OutputMode, PlaybackStateDto, QueuedTrack, ReplayGainMode,
-    SleepTimerMode, TELEMETRY_LEN,
+    RepeatMode, SleepTimerMode, TELEMETRY_LEN,
 };
 use crate::error::{ObError, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -52,6 +52,7 @@ pub enum HostCommand {
     },
     SetSleepTimer(SleepTimerMode),
     SetPlaybackSpeed(f32),
+    SetRepeat(RepeatMode),
     SetSponsorSegments(Vec<(f64, f64)>),
     RestoreSession {
         queue: Vec<QueuedTrack>,
@@ -476,6 +477,10 @@ impl AudioHost {
                 st.crossfade_secs = secs.clamp(0.0, 12.0);
                 st.smart_crossfade = smart;
             }
+            HostCommand::SetRepeat(mode) => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.repeat_mode = mode;
+            }
             HostCommand::SetSleepTimer(mode) => {
                 self.sleep_timer = mode.clone();
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -646,8 +651,19 @@ impl AudioHost {
                 None
             } else {
                 let cur = st.queue_index.unwrap_or(0) as isize;
-                let target = cur + delta;
-                if target >= 0 && (target as usize) < st.queue.len() {
+                let len = st.queue.len() as isize;
+                let mut target = cur + delta;
+                // Repeat All wraps the queue in both directions instead of stopping at the ends.
+                if st.repeat_mode == RepeatMode::All {
+                    if len == 1 {
+                        target = 0;
+                    } else if target >= len {
+                        target = if delta > 0 { 0 } else { len - 1 };
+                    } else if target < 0 {
+                        target = if delta < 0 { len - 1 } else { 0 };
+                    }
+                }
+                if target >= 0 && target < len {
                     st.queue_index = Some(target as usize);
                     Some(st.queue[target as usize].clone())
                 } else {
@@ -941,21 +957,39 @@ impl AudioHost {
     }
 
     fn transition_gapless(&mut self) -> bool {
-        let (next_info, prev_track, cf_secs, smart_cf) = {
+        let (next_info, prev_track, cf_secs, smart_cf, repeat) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let prev = st.current_track.clone();
             let cf = st.crossfade_secs;
             let smart = st.smart_crossfade;
+            let rep = st.repeat_mode;
             let next_idx = st.queue_index.map(|i| i + 1).unwrap_or(0);
-            let next = if next_idx < st.queue.len() {
-                let next_track = st.queue[next_idx].clone();
-                st.queue_index = Some(next_idx);
-                Some(next_track)
+            // Repeat All wraps from the last track back to the first.
+            let next_idx = if next_idx < st.queue.len() {
+                Some(next_idx)
             } else {
-                None
+                (rep == RepeatMode::All && !st.queue.is_empty()).then_some(0)
             };
-            (next, prev, cf, smart)
+            let next = match next_idx {
+                Some(idx) => {
+                    st.queue_index = Some(idx);
+                    Some(st.queue[idx].clone())
+                }
+                None => None,
+            };
+            (next, prev, cf, smart, rep)
         };
+
+        // Repeat One: replay the same track from the beginning.
+        if repeat == RepeatMode::One {
+            let Some(cur) = prev_track else {
+                return false;
+            };
+            if let Err(e) = self.load_and_play(&cur, 0.0, true) {
+                self.set_status(Some(format!("Playback error: {e}")));
+            }
+            return true;
+        }
 
         let Some(next_track) = next_info else {
             return false;

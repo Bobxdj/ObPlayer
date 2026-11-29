@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/services.dart';
 import '../ffi/obplayer_ffi.dart';
 import '../theme/accent_extractor.dart';
@@ -52,7 +52,6 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   bool _hoveringControls = false;
   bool _liked = false;
   bool _shuffleActive = false;
-  bool _repeatActive = false;
   bool _showQueue = false;
   double? _scrubRatio;
   double? _dragVolume;
@@ -816,12 +815,9 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
                         onTap: () => widget.bridge.sendCommand({'cmd': 'next'}),
                       ),
                       const SizedBox(width: 14),
-                      _PillIconButton(
-                        tooltip: 'Repeat',
-                        icon: Icons.repeat_rounded,
-                        size: 19,
-                        active: _repeatActive,
-                        onTap: () => setState(() => _repeatActive = !_repeatActive),
+                      _PillRepeatButton(
+                        bridge: widget.bridge,
+                        mode: widget.state.repeatMode,
                       ),
                       const SizedBox(width: 18),
                       _PillIconButton(
@@ -1432,6 +1428,103 @@ class _PillIconButtonState extends State<_PillIconButton> {
               height: 34,
               decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
               child: Icon(widget.icon, size: widget.size, color: fg),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 3-state repeat pill: off (dim) -> all (active) -> one (active + "1" badge).
+/// Cycles by sending `{'cmd': 'set_repeat', 'mode': ...}`; appearance follows
+/// the engine's `state.repeatMode` echoed back on the state poll.
+class _PillRepeatButton extends StatefulWidget {
+  final ObPlayerBridge bridge;
+  final String mode;
+
+  const _PillRepeatButton({required this.bridge, required this.mode});
+
+  @override
+  State<_PillRepeatButton> createState() => _PillRepeatButtonState();
+}
+
+class _PillRepeatButtonState extends State<_PillRepeatButton> {
+  bool _hover = false;
+  bool _pressed = false;
+
+  void _cycle() {
+    const modes = [RepeatMode.off, RepeatMode.all, RepeatMode.one];
+    final next = modes[(modes.indexOf(widget.mode) + 1) % modes.length];
+    widget.bridge.sendCommand({'cmd': 'set_repeat', 'mode': next});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.mode != RepeatMode.off;
+    return Tooltip(
+      message: widget.mode == RepeatMode.one ? 'Repeat: one track' : 'Repeat: all',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() {
+          _hover = false;
+          _pressed = false;
+        }),
+        child: GestureDetector(
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) {
+            setState(() => _pressed = false);
+            _cycle();
+          },
+          onTapCancel: () => setState(() => _pressed = false),
+          child: AnimatedScale(
+            duration: const Duration(milliseconds: 110),
+            scale: _pressed ? 0.95 : 1.0,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: _hover ? Colors.white.withValues(alpha: 0.16) : Colors.transparent,
+                shape: BoxShape.circle,
+              ),
+              child: SizedBox(
+                width: 17,
+                height: 17,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Icon(
+                      Icons.repeat_rounded,
+                      size: 19,
+                      color: active ? Colors.white : Colors.white70,
+                      shadows: active
+                          ? [
+                              Shadow(
+                                color: const Color(0xFFFA6577).withValues(alpha: 0.6),
+                                blurRadius: 6,
+                              ),
+                            ]
+                          : null,
+                    ),
+                    if (widget.mode == RepeatMode.one)
+                      const Positioned(
+                        right: -1,
+                        bottom: -1,
+                        child: Text(
+                          '1',
+                          style: TextStyle(
+                            fontSize: 8,
+                            height: 1,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFFA6577),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),

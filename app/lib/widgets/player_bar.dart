@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
 import '../ffi/obplayer_ffi.dart';
 import '../theme/ob_tokens.dart';
 import 'spring_button.dart';
@@ -36,7 +36,6 @@ class _PlayerBarState extends State<PlayerBar> {
   Uint8List? _thumbBytes;
   bool _starred = false;
   bool _shuffleActive = false;
-  bool _repeatActive = false;
   double? _scrubRatio;
   double? _dragVolume;
 
@@ -80,6 +79,13 @@ class _PlayerBarState extends State<PlayerBar> {
     final m = s ~/ 60;
     final r = s % 60;
     return '$m:${r.toString().padLeft(2, '0')}';
+  }
+
+  void _cycleRepeat() {
+    const modes = [RepeatMode.off, RepeatMode.all, RepeatMode.one];
+    final cur = widget.state.repeatMode;
+    final next = modes[(modes.indexOf(cur) + 1) % modes.length];
+    widget.bridge.sendCommand({'cmd': 'set_repeat', 'mode': next});
   }
 
   void _toggleShuffle() {
@@ -238,14 +244,9 @@ class _PlayerBarState extends State<PlayerBar> {
                           onTap: () => widget.bridge.sendCommand({'cmd': 'next'}),
                         ),
                         const SizedBox(width: 24),
-                        _MiniIconBtn(
-                          tooltip: 'Repeat',
-                          icon: Icons.repeat_rounded,
-                          size: 19,
-                          color: _repeatActive
-                              ? const Color(0xFFFA6577)
-                              : const Color(0xFFB6A8A1),
-                          onTap: () => setState(() => _repeatActive = !_repeatActive),
+                        _RepeatBtn(
+                          mode: widget.state.repeatMode,
+                          onTap: _cycleRepeat,
                         ),
                       ],
                     ),
@@ -389,6 +390,59 @@ class _PlayerBarState extends State<PlayerBar> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Repeat control: off (dim) -> all (accent) -> one (accent + "1" badge).
+class _RepeatBtn extends StatelessWidget {
+  final String mode;
+  final VoidCallback onTap;
+
+  const _RepeatBtn({required this.mode, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final active = mode != RepeatMode.off;
+    return Tooltip(
+      message: mode == RepeatMode.one ? 'Repeat: one track' : 'Repeat: all',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(6),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: SizedBox(
+            width: 17,
+            height: 17,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(
+                  Icons.repeat_rounded,
+                  size: 19,
+                  color: active
+                      ? const Color(0xFFFA6577)
+                      : const Color(0xFFB6A8A1),
+                ),
+                if (mode == RepeatMode.one)
+                  const Positioned(
+                    right: -1,
+                    bottom: -1,
+                    child: Text(
+                      '1',
+                      style: TextStyle(
+                        fontSize: 8,
+                        height: 1,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFFA6577),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
