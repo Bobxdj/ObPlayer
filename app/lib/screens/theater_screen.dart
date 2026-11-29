@@ -774,179 +774,193 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     return MouseRegion(
       onEnter: (_) => _setControlHover(true),
       onExit: (_) => _setControlHover(false),
-      child: AnimatedBuilder(
-        animation: widget.bridge.telemetry,
-        builder: (context, _) {
-          final dur = widget.bridge.telemetry.duration > 0
-              ? widget.bridge.telemetry.duration
-              : (track?.durationSecs ?? 0.0);
-          final pos = _scrubRatio != null ? _scrubRatio! * dur : widget.bridge.telemetry.position;
-          final ratio = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            track?.title ?? 'Nothing Playing',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.35,
+              color: Colors.white,
+              shadows: [Shadow(blurRadius: 12, color: Colors.black54)],
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            track?.artist ?? '',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w400,
+              color: Colors.white.withValues(alpha: 0.72),
+              shadows: const [Shadow(blurRadius: 10, color: Colors.black54)],
+            ),
+          ),
+          const SizedBox(height: 16),
 
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                track?.title ?? 'Nothing Playing',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: -0.35,
-                  color: Colors.white,
-                  shadows: [Shadow(blurRadius: 12, color: Colors.black54)],
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                track?.artist ?? '',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w400,
-                  color: Colors.white.withValues(alpha: 0.72),
-                  shadows: const [Shadow(blurRadius: 10, color: Colors.black54)],
-                ),
-              ),
-              const SizedBox(height: 16),
+          // Only the progress bar + time texts subscribe to telemetry.
+          _buildProgressSection(track),
 
-              // 6px Rounded Sleek Progress Bar
-              _ProgressPillBar(
-                value: ratio,
-                onChanged: (r) => setState(() => _scrubRatio = r),
-                onChangeEnd: (r) {
-                  if (dur > 0) {
-                    widget.bridge.sendCommand({
-                      'cmd': 'seek',
-                      'secs': (r * dur).clamp(0.0, math.max(0.0, dur)),
-                    });
-                  }
-                  setState(() => _scrubRatio = null);
-                },
-              ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          // Active Transport + Volume Row (fades smoothly in/out). Static
+          // between telemetry frames, so playing never rebuilds the controls.
+          AnimatedClipSizeFade(
+            visible: _uiVisible,
+            child: Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: Row(
                 children: [
-                  Text(
-                    _formatTime(pos),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: Colors.white.withValues(alpha: 0.72),
+                  _PillIconButton(
+                    tooltip: _liked ? 'Unlike' : 'Like',
+                    icon: _liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                    size: 21,
+                    color: _liked ? Colors.white : Colors.white.withValues(alpha: 0.88),
+                    onTap: track == null
+                        ? null
+                        : () {
+                            final next = !_liked;
+                            widget.bridge.rateTrack(track.id, next ? 5 : 0);
+                            setState(() => _liked = next);
+                          },
+                  ),
+                  const SizedBox(width: 24),
+                  _PillIconButton(
+                    tooltip: 'Shuffle',
+                    icon: Icons.shuffle_rounded,
+                    size: 19,
+                    active: _shuffleActive,
+                    onTap: _toggleShuffle,
+                  ),
+                  const SizedBox(width: 14),
+                  _PillIconButton(
+                    tooltip: 'Previous',
+                    icon: Icons.fast_rewind_rounded,
+                    size: 24,
+                    onTap: () => widget.bridge.sendCommand({'cmd': 'prev'}),
+                  ),
+                  const SizedBox(width: 10),
+                  SpringButton(
+                    reduceMotion: widget.tokens.reduceMotion,
+                    pressedScale: 0.90,
+                    hoverScale: 1.08,
+                    onPressed: () =>
+                        widget.bridge.sendCommand({'cmd': 'toggle_play_pause'}),
+                    child: Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: Icon(
+                        widget.state.isPlaying
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 34,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
-                  Text(
-                    _formatTime(dur),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: Colors.white.withValues(alpha: 0.72),
+                  const SizedBox(width: 10),
+                  _PillIconButton(
+                    tooltip: 'Next',
+                    icon: Icons.fast_forward_rounded,
+                    size: 24,
+                    onTap: () => widget.bridge.sendCommand({'cmd': 'next'}),
+                  ),
+                  const SizedBox(width: 14),
+                  _PillRepeatButton(
+                    bridge: widget.bridge,
+                    mode: widget.state.repeatMode,
+                  ),
+                  const SizedBox(width: 18),
+                  _PillIconButton(
+                    tooltip: widget.state.muted ? 'Unmute' : 'Mute',
+                    icon: widget.state.muted
+                        ? Icons.volume_off_rounded
+                        : Icons.volume_up_rounded,
+                    size: 18,
+                    onTap: () => widget.bridge.sendCommand({
+                      'cmd': 'set_muted',
+                      'muted': !widget.state.muted,
+                    }),
+                  ),
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 98,
+                    child: _ProgressPillBar(
+                      height: 4,
+                      value: (_dragVolume ?? widget.state.volume).clamp(0.0, 1.0),
+                      trackOpacity: 0.24,
+                      onChanged: (v) {
+                        setState(() => _dragVolume = v);
+                        widget.bridge.sendCommand({'cmd': 'set_volume', 'volume': v});
+                      },
+                      onChangeEnd: (_) => setState(() => _dragVolume = null),
                     ),
                   ),
                 ],
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-              // Active Transport + Volume Row (fades smoothly in/out)
-              AnimatedClipSizeFade(
-                visible: _uiVisible,
-                child: Padding(
-                  padding: const EdgeInsets.only(top: 14),
-                  child: Row(
-                    children: [
-                      _PillIconButton(
-                        tooltip: _liked ? 'Unlike' : 'Like',
-                        icon: _liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                        size: 21,
-                        color: _liked ? Colors.white : Colors.white.withValues(alpha: 0.88),
-                        onTap: track == null
-                            ? null
-                            : () {
-                                final next = !_liked;
-                                widget.bridge.rateTrack(track.id, next ? 5 : 0);
-                                setState(() => _liked = next);
-                              },
-                      ),
-                      const SizedBox(width: 24),
-                      _PillIconButton(
-                        tooltip: 'Shuffle',
-                        icon: Icons.shuffle_rounded,
-                        size: 19,
-                        active: _shuffleActive,
-                        onTap: _toggleShuffle,
-                      ),
-                      const SizedBox(width: 14),
-                      _PillIconButton(
-                        tooltip: 'Previous',
-                        icon: Icons.fast_rewind_rounded,
-                        size: 24,
-                        onTap: () => widget.bridge.sendCommand({'cmd': 'prev'}),
-                      ),
-                      const SizedBox(width: 10),
-                      SpringButton(
-                        reduceMotion: widget.tokens.reduceMotion,
-                        pressedScale: 0.90,
-                        hoverScale: 1.08,
-                        onPressed: () =>
-                            widget.bridge.sendCommand({'cmd': 'toggle_play_pause'}),
-                        child: Padding(
-                          padding: const EdgeInsets.all(6),
-                          child: Icon(
-                            widget.state.isPlaying
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            size: 34,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      _PillIconButton(
-                        tooltip: 'Next',
-                        icon: Icons.fast_forward_rounded,
-                        size: 24,
-                        onTap: () => widget.bridge.sendCommand({'cmd': 'next'}),
-                      ),
-                      const SizedBox(width: 14),
-                      _PillRepeatButton(
-                        bridge: widget.bridge,
-                        mode: widget.state.repeatMode,
-                      ),
-                      const SizedBox(width: 18),
-                      _PillIconButton(
-                        tooltip: widget.state.muted ? 'Unmute' : 'Mute',
-                        icon: widget.state.muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        size: 18,
-                        onTap: () => widget.bridge.sendCommand({
-                          'cmd': 'set_muted',
-                          'muted': !widget.state.muted,
-                        }),
-                      ),
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 98,
-                        child: _ProgressPillBar(
-                          height: 4,
-                          value: (_dragVolume ?? widget.state.volume).clamp(0.0, 1.0),
-                          trackOpacity: 0.24,
-                          onChanged: (v) {
-                            setState(() => _dragVolume = v);
-                            widget.bridge.sendCommand({'cmd': 'set_volume', 'volume': v});
-                          },
-                          onChangeEnd: (_) => setState(() => _dragVolume = null),
-                        ),
-                      ),
-                    ],
+  /// 6px progress pill + elapsed/total labels. This is the only part of the
+  /// bottom-left player that rebuilds on every telemetry tick.
+  Widget _buildProgressSection(TrackDto? track) {
+    return AnimatedBuilder(
+      animation: widget.bridge.telemetry,
+      builder: (context, _) {
+        final dur = widget.bridge.telemetry.duration > 0
+            ? widget.bridge.telemetry.duration
+            : (track?.durationSecs ?? 0.0);
+        final pos =
+            _scrubRatio != null ? _scrubRatio! * dur : widget.bridge.telemetry.position;
+        final ratio = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _ProgressPillBar(
+              value: ratio,
+              onChanged: (r) => setState(() => _scrubRatio = r),
+              onChangeEnd: (r) {
+                if (dur > 0) {
+                  widget.bridge.sendCommand({
+                    'cmd': 'seek',
+                    'secs': (r * dur).clamp(0.0, math.max(0.0, dur)),
+                  });
+                }
+                setState(() => _scrubRatio = null);
+              },
+            ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  _formatTime(pos),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Colors.white.withValues(alpha: 0.72),
                   ),
                 ),
-              ),
-            ],
-          );
-        },
-      ),
+                Text(
+                  _formatTime(dur),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: Colors.white.withValues(alpha: 0.72),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 
