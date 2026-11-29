@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -46,7 +46,8 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
   Uint8List? _staticCover;
   /// Latest animated-cover frame. A notifier (not setState) so a new video
   /// frame repaints only the cover subtree, never the whole screen.
-  final ValueNotifier<Uint8List?> _animFrame = ValueNotifier<Uint8List?>(null);
+  final ValueNotifier<ui.Image?> _animImage = ValueNotifier<ui.Image?>(null);
+  bool _decodingFrame = false;
   bool _loadingMeta = false;
   Ticker? _animTicker;
   Timer? _idleTimer;
@@ -135,7 +136,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     _animTicker?.dispose();
     _animTicker = null;
     if (widget.visualSettings.lowGpuMode || widget.tokens.reduceEffects) {
-      _animFrame.value = null;
+      _clearAnimImage();
       return;
     }
     // Vsync-aligned: poll once per compositor frame instead of a 38ms timer.
@@ -143,10 +144,37 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     // cost one cheap FFI call and never rebuild.
     _animTicker = createTicker((_) {
       if (!mounted || widget.visualSettings.lowGpuMode) return;
+      if (_decodingFrame) return;
       final bytes = widget.bridge.pollAnimatedCoverFrame();
       if (bytes == null) return;
-      _animFrame.value = bytes;
+      _decodingFrame = true;
+      ui.decodeImageFromList(bytes, (image) {
+        _decodingFrame = false;
+        if (!mounted || widget.visualSettings.lowGpuMode) {
+          image.dispose();
+          return;
+        }
+        _setAnimImage(image);
+      });
     })..start();
+  }
+
+  /// Swaps in a decoded frame and disposes the previous one after the next
+  /// frame so the last painted frame is never freed while still on screen.
+  void _setAnimImage(ui.Image image) {
+    final prev = _animImage.value;
+    _animImage.value = image;
+    if (prev != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prev.dispose());
+    }
+  }
+
+  void _clearAnimImage() {
+    final prev = _animImage.value;
+    _animImage.value = null;
+    if (prev != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => prev.dispose());
+    }
   }
 
   Future<void> _loadForTrack({bool resetVisual = true}) async {
@@ -156,7 +184,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     final maxDim = _staticMaxDimForQuality(widget.visualSettings.coverQuality);
     if (resetVisual) {
       _lastActiveLine = -1;
-      _animFrame.value = null;
+      _clearAnimImage();
       setState(() {
         _loadingMeta = true;
       });
@@ -204,7 +232,8 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
     _animTicker?.dispose();
     _idleTimer?.cancel();
     _ambientDriftCtrl.dispose();
-    _animFrame.dispose();
+    _animImage.value?.dispose();
+    _animImage.dispose();
     _lyricsScroll.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -614,19 +643,18 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
           children: [
             // Static hi-res fallback always stays crisp underneath while animated frames stream in
             _buildStaticCoverWidget(),
-            ValueListenableBuilder<Uint8List?>(
-              valueListenable: _animFrame,
-              builder: (context, frame, _) {
-                final hasAnim = frame != null && !lowGpu;
+            ValueListenableBuilder<ui.Image?>(
+              valueListenable: _animImage,
+              builder: (context, image, _) {
+                final hasAnim = image != null && !lowGpu;
                 return AnimatedOpacity(
                   duration: const Duration(milliseconds: 550),
                   opacity: hasAnim ? 1.0 : 0.0,
                   child: hasAnim
-                      ? Image.memory(
-                          frame,
+                      ? RawImage(
+                          image: image,
                           fit: BoxFit.cover,
-                          gaplessPlayback: true,
-                          filterQuality: FilterQuality.high,
+                          filterQuality: FilterQuality.medium,
                         )
                       : const SizedBox.shrink(),
                 );
@@ -1237,7 +1265,7 @@ class _LyricLineView extends StatelessWidget {
 
     if (targetBlur > 0.05) {
       content = ImageFiltered(
-        imageFilter: ImageFilter.blur(sigmaX: targetBlur, sigmaY: targetBlur),
+        imageFilter: ui.ImageFilter.blur(sigmaX: targetBlur, sigmaY: targetBlur),
         child: content,
       );
     }
@@ -1286,7 +1314,7 @@ class _ProgressiveEdgeBlur extends StatelessWidget {
                 Expanded(
                   child: ClipRect(
                     child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: s, sigmaY: s),
+                      filter: ui.ImageFilter.blur(sigmaX: s, sigmaY: s),
                       child: const SizedBox.expand(),
                     ),
                   ),
@@ -1366,7 +1394,7 @@ class _GlassCapsule extends StatelessWidget {
     return ClipRRect(
       borderRadius: BorderRadius.circular(999),
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+        filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
