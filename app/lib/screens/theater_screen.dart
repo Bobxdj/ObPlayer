@@ -43,7 +43,9 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   LyricsDocument? _lyrics;
   ResolvedArtworkDto _artwork = const ResolvedArtworkDto();
   Uint8List? _staticCover;
-  Uint8List? _animFrame;
+  /// Latest animated-cover frame. A notifier (not setState) so a new video
+  /// frame repaints only the cover subtree, never the whole screen.
+  final ValueNotifier<Uint8List?> _animFrame = ValueNotifier<Uint8List?>(null);
   bool _loadingMeta = false;
   Timer? _animTimer;
   Timer? _idleTimer;
@@ -131,15 +133,14 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   void _startAnimPoller() {
     _animTimer?.cancel();
     if (widget.visualSettings.lowGpuMode || widget.tokens.reduceEffects) {
-      _animFrame = null;
+      _animFrame.value = null;
       return;
     }
     _animTimer = Timer.periodic(const Duration(milliseconds: 38), (_) {
       if (!mounted || widget.visualSettings.lowGpuMode) return;
       final bytes = widget.bridge.pollAnimatedCoverFrame();
-      if (bytes != null && mounted) {
-        setState(() => _animFrame = bytes);
-      }
+      if (bytes == null) return;
+      _animFrame.value = bytes;
     });
   }
 
@@ -150,9 +151,9 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     final maxDim = _staticMaxDimForQuality(widget.visualSettings.coverQuality);
     if (resetVisual) {
       _lastActiveLine = -1;
+      _animFrame.value = null;
       setState(() {
         _loadingMeta = true;
-        _animFrame = null;
       });
     }
 
@@ -198,6 +199,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
     _animTimer?.cancel();
     _idleTimer?.cancel();
     _ambientDriftCtrl.dispose();
+    _animFrame.dispose();
     _lyricsScroll.dispose();
     _focusNode.dispose();
     super.dispose();
@@ -586,7 +588,6 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   }
 
   Widget _buildFeatheredLeftCover(bool lowGpu) {
-    final hasAnim = _animFrame != null && !lowGpu;
     return ShaderMask(
       shaderCallback: (bounds) => const LinearGradient(
         begin: Alignment.centerLeft,
@@ -601,39 +602,48 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
         ],
       ).createShader(bounds),
       blendMode: BlendMode.dstIn,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Static hi-res fallback always stays crisp underneath while animated frames stream in
-          _buildStaticCoverWidget(),
-          AnimatedOpacity(
-            duration: const Duration(milliseconds: 550),
-            opacity: hasAnim ? 1.0 : 0.0,
-            child: hasAnim
-                ? Image.memory(
-                    _animFrame!,
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.high,
-                  )
-                : const SizedBox.shrink(),
-          ),
-          // Soft darkening + bottom legibility scrim without blurring the cover
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: const [0.0, 0.55, 1.0],
-                colors: [
-                  Colors.black.withValues(alpha: 0.20),
-                  Colors.black.withValues(alpha: 0.16),
-                  Colors.black.withValues(alpha: 0.74),
-                ],
+      // The cover is its own repaint island: new video frames only repaint here.
+      child: RepaintBoundary(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // Static hi-res fallback always stays crisp underneath while animated frames stream in
+            _buildStaticCoverWidget(),
+            ValueListenableBuilder<Uint8List?>(
+              valueListenable: _animFrame,
+              builder: (context, frame, _) {
+                final hasAnim = frame != null && !lowGpu;
+                return AnimatedOpacity(
+                  duration: const Duration(milliseconds: 550),
+                  opacity: hasAnim ? 1.0 : 0.0,
+                  child: hasAnim
+                      ? Image.memory(
+                          frame,
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.high,
+                        )
+                      : const SizedBox.shrink(),
+                );
+              },
+            ),
+            // Soft darkening + bottom legibility scrim without blurring the cover
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: const [0.0, 0.55, 1.0],
+                  colors: [
+                    Colors.black.withValues(alpha: 0.20),
+                    Colors.black.withValues(alpha: 0.16),
+                    Colors.black.withValues(alpha: 0.74),
+                  ],
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
