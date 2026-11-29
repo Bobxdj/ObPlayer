@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import '../ffi/obplayer_ffi.dart';
 import '../theme/accent_extractor.dart';
@@ -38,7 +39,7 @@ class TheaterScreen extends StatefulWidget {
   State<TheaterScreen> createState() => _TheaterScreenState();
 }
 
-class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProviderStateMixin {
+class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateMixin {
   String? _loadedKey;
   LyricsDocument? _lyrics;
   ResolvedArtworkDto _artwork = const ResolvedArtworkDto();
@@ -47,7 +48,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   /// frame repaints only the cover subtree, never the whole screen.
   final ValueNotifier<Uint8List?> _animFrame = ValueNotifier<Uint8List?>(null);
   bool _loadingMeta = false;
-  Timer? _animTimer;
+  Ticker? _animTicker;
   Timer? _idleTimer;
 
   bool _uiVisible = true;
@@ -131,17 +132,21 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
   }
 
   void _startAnimPoller() {
-    _animTimer?.cancel();
+    _animTicker?.dispose();
+    _animTicker = null;
     if (widget.visualSettings.lowGpuMode || widget.tokens.reduceEffects) {
       _animFrame.value = null;
       return;
     }
-    _animTimer = Timer.periodic(const Duration(milliseconds: 38), (_) {
+    // Vsync-aligned: poll once per compositor frame instead of a 38ms timer.
+    // Rust returns null when no new decoded frame is pending, so idle vsyncs
+    // cost one cheap FFI call and never rebuild.
+    _animTicker = createTicker((_) {
       if (!mounted || widget.visualSettings.lowGpuMode) return;
       final bytes = widget.bridge.pollAnimatedCoverFrame();
       if (bytes == null) return;
       _animFrame.value = bytes;
-    });
+    })..start();
   }
 
   Future<void> _loadForTrack({bool resetVisual = true}) async {
@@ -196,7 +201,7 @@ class _TheaterScreenState extends State<TheaterScreen> with SingleTickerProvider
 
   @override
   void dispose() {
-    _animTimer?.cancel();
+    _animTicker?.dispose();
     _idleTimer?.cancel();
     _ambientDriftCtrl.dispose();
     _animFrame.dispose();
