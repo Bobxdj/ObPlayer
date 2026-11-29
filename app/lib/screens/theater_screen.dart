@@ -13,7 +13,7 @@ import '../widgets/spring_button.dart';
 /// 1:1 Apple Music / BetterLyrics-inspired Fullscreen "Now Playing + Lyrics" view.
 /// Supports:
 /// - State 1 (Idle after ~3s): clean full-height left cover feathered right, bottom-left title/artist/6px progress,
-///   right-side centered active lyric @45% height with distance blur/scale, progressive 5-layer edge blur,
+///   right-side centered active lyric @45% height with distance blur/scale, progressive 3-layer edge blur,
 ///   continuous 60fps left-to-right word sweep fill, 3-dot instrumental gap indicator, and hidden cursor.
 /// - State 2 (Active on mousemove): floating top-left 6-button pill, bottom-left transport + volume,
 ///   and bottom-right Lyrics/Queue toggle pill.
@@ -551,7 +551,7 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                       ),
 
                       // Top & Bottom Progressive Edge Blur spanning full right side -> screen edge (zero vertical seam!)
-                      if (!lowGpu && !_showQueue) ...[
+                      if (!lowGpu && !_showQueue && vs.coverQuality != 'low') ...[
                         Positioned(
                           left: vw * 0.45,
                           right: 0,
@@ -1398,9 +1398,9 @@ class _ProgressiveEdgeBlur extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // 5 contiguous static progressive blur strips ramping smoothly from inner edge (0.5) to screen edge (8.8).
+    // 3 contiguous static progressive blur strips ramping smoothly from inner edge (1) to screen edge (8).
     // Note: BackdropFilter is NOT wrapped in ShaderMask so Skia composites blur directly on underlying lyrics.
-    const sigmasTopDown = [8.8, 5.0, 2.6, 1.2, 0.5];
+    const sigmasTopDown = [8.0, 3.5, 1.0];
     final sigmas = isTop ? sigmasTopDown : sigmasTopDown.reversed.toList();
 
     return IgnorePointer(
