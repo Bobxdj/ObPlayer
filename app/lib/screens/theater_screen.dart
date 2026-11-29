@@ -531,9 +531,11 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                         top: 0,
                         bottom: 0,
                         width: (vw * 0.43).clamp(320.0, vw * 0.46),
-                        child: _showQueue
-                            ? _buildQueuePane(vw, vh)
-                            : _buildLyricsColumn(vw, vh, lowGpu),
+                        child: RepaintBoundary(
+                          child: _showQueue
+                              ? _buildQueuePane(vw, vh)
+                              : _buildLyricsColumn(vw, vh, lowGpu),
+                        ),
                       ),
 
                       // Top & Bottom Progressive Edge Blur spanning full right side -> screen edge (zero vertical seam!)
@@ -543,14 +545,18 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                           right: 0,
                           top: 0,
                           height: vh * 0.19,
-                          child: _ProgressiveEdgeBlur(isTop: true, tint: _bgPalette[2]),
+                          child: RepaintBoundary(
+                            child: _ProgressiveEdgeBlur(isTop: true, tint: _bgPalette[2]),
+                          ),
                         ),
                         Positioned(
                           left: vw * 0.45,
                           right: 0,
                           bottom: 0,
                           height: vh * 0.19,
-                          child: _ProgressiveEdgeBlur(isTop: false, tint: _bgPalette[2]),
+                          child: RepaintBoundary(
+                            child: _ProgressiveEdgeBlur(isTop: false, tint: _bgPalette[2]),
+                          ),
                         ),
                       ],
 
@@ -559,18 +565,20 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                         left: 30,
                         bottom: _uiVisible ? 30 : 38,
                         width: math.min(600.0, vw * 0.41),
-                        child: _buildBottomLeftPlayer(track),
+                        child: RepaintBoundary(child: _buildBottomLeftPlayer(track)),
                       ),
 
                       // 5. State 2 Top-Left Floating Glassy 6-Button Pill
                       Positioned(
                         left: 24,
                         top: 22,
-                        child: _ActiveFadeSlide(
-                          visible: _uiVisible,
-                          offset: const Offset(0, -0.15),
-                          onHoverChanged: _setControlHover,
-                          child: _buildTopLeftGlassPill(track),
+                        child: RepaintBoundary(
+                          child: _ActiveFadeSlide(
+                            visible: _uiVisible,
+                            offset: const Offset(0, -0.15),
+                            onHoverChanged: _setControlHover,
+                            child: _buildTopLeftGlassPill(track),
+                          ),
                         ),
                       ),
 
@@ -578,11 +586,13 @@ class _TheaterScreenState extends State<TheaterScreen> with TickerProviderStateM
                       Positioned(
                         right: 26,
                         bottom: 24,
-                        child: _ActiveFadeSlide(
-                          visible: _uiVisible,
-                          offset: const Offset(0, 0.15),
-                          onHoverChanged: _setControlHover,
-                          child: _buildBottomRightGlassPill(),
+                        child: RepaintBoundary(
+                          child: _ActiveFadeSlide(
+                            visible: _uiVisible,
+                            offset: const Offset(0, 0.15),
+                            onHoverChanged: _setControlHover,
+                            child: _buildBottomRightGlassPill(),
+                          ),
                         ),
                       ),
                     ],
