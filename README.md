@@ -1,4 +1,4 @@
-# ObPlayer
+# ObPlayer (still WIP not finished)
 
 High-performance PC hybrid music player combining audiophile local playback (Rust `cpal` + `symphonia` + WASAPI + 10-band Parametric EQ + ReplayGain + gapless) with a 60–120 FPS Flutter Desktop UI (Skia + `SpringSimulation` + custom GLSL shaders).
 
